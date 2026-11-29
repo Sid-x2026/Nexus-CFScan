@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import { listSubLinks, deleteSubLink, type SubLinkInfo } from '../api';
 import { useToast } from './Toast';
 import { useConfirm } from './ConfirmDialog';
-import { Link2, Copy, Trash2, RotateCw, ChevronDown, ChevronUp } from 'lucide-react';
+import { Link2, Copy, Trash2, RotateCw, ChevronDown, ChevronUp, QrCode, X } from 'lucide-react';
 
 const FORMAT_LABEL: Record<SubLinkInfo['format'], string> = {
     v2ray: 'V2Ray',
@@ -34,6 +35,28 @@ export function SubLinkManager() {
     const [collapsed, setCollapsed] = useState(() => {
         try { return localStorage.getItem('CF_SUB_LIST_COLLAPSED') === '1'; } catch { return false; }
     });
+    const [qrTarget, setQrTarget] = useState<SubLinkInfo | null>(null);
+    const [qrUrl, setQrUrl] = useState('');
+    const [qrErr, setQrErr] = useState('');
+
+    /** 二维码里放的是这条订阅链接本身（短地址，好扫）；客户端扫码后从链接拉订阅。 */
+    const openQr = async (item: SubLinkInfo) => {
+        const abs = `${window.location.origin}${item.url}`;
+        setQrTarget(item);
+        setQrUrl('');
+        setQrErr('');
+        const levels: Array<'M' | 'L'> = ['M', 'L'];
+        for (const level of levels) {
+            try {
+                const url = await QRCode.toDataURL(abs, { errorCorrectionLevel: level, margin: 1, width: 280 });
+                setQrUrl(url);
+                return;
+            } catch {
+                // 换更低的容错级别再试
+            }
+        }
+        setQrErr('二维码生成失败，请直接复制链接。');
+    };
 
     const loadData = async () => {
         setLoading(true);
@@ -137,6 +160,13 @@ export function SubLinkManager() {
                                 <span className="flex-1" />
                                 <button
                                     type="button"
+                                    onClick={() => void openQr(item)}
+                                    className="shrink-0 flex items-center px-3 py-1.5 text-xs font-medium text-purple-800 bg-purple-100 rounded-full hover:bg-purple-200 dark:bg-purple-900 dark:text-purple-300 dark:hover:bg-purple-800 transition-colors"
+                                >
+                                    <QrCode className="w-3.5 h-3.5 mr-1" /> 二维码
+                                </button>
+                                <button
+                                    type="button"
                                     onClick={() => void copyLink(item.url)}
                                     className="shrink-0 flex items-center px-3 py-1.5 text-xs font-medium text-green-800 bg-green-100 rounded-full hover:bg-green-200 dark:bg-green-900 dark:text-green-300 dark:hover:bg-green-800 transition-colors"
                                 >
@@ -161,6 +191,41 @@ export function SubLinkManager() {
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">
                 每点一次「生成链接」就存一个文件，删一个链接就是删那一个文件；V2Ray、Shadowrocket、Clash、sing-box 各存各的，四个都要删就各删一次。删掉后这个链接就拉不到了，客户端里已导入的订阅不会自动消失，要在客户端里自己删。
             </p>
+            {qrTarget && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+                    onClick={() => setQrTarget(null)}
+                >
+                    <div
+                        className="bg-white dark:bg-gray-800 rounded-lg shadow-xl p-6 w-full max-w-sm"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-200">
+                                {FORMAT_LABEL[qrTarget.format]} 订阅二维码 · {formatTime(qrTarget.createdAt)}
+                            </h3>
+                            <button
+                                type="button"
+                                onClick={() => setQrTarget(null)}
+                                className="p-1 rounded-md text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700"
+                                aria-label="关闭"
+                            >
+                                <X className="w-5 h-5" />
+                            </button>
+                        </div>
+                        {qrUrl ? (
+                            <>
+                                <img src={qrUrl} alt="订阅二维码" className="w-[280px] h-[280px] mx-auto rounded-md bg-white" />
+                                <p className="text-xs text-gray-500 dark:text-gray-400 text-center mt-4">打开客户端扫码导入订阅</p>
+                            </>
+                        ) : qrErr ? (
+                            <p className="text-sm text-red-600 dark:text-red-400 text-center py-10">{qrErr}</p>
+                        ) : (
+                            <p className="text-sm text-gray-500 dark:text-gray-400 text-center py-10">正在生成二维码…</p>
+                        )}
+                    </div>
+                </div>
+            )}
         </div>
     );
 }
