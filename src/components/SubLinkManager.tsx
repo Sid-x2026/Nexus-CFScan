@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { listSubLinks, deleteSubLink, type SubLinkInfo } from '../api';
+import { listSubLinks, deleteSubLink, createSubLink, getSubContent, type SubLinkInfo } from '../api';
+import { decodeSubscription, encodeSubscription, clashYaml, singboxLinks } from '../utils/fission';
 import { useToast } from './Toast';
 import { useConfirm } from './ConfirmDialog';
 import { Link2, Copy, Trash2, RotateCw, ChevronDown, ChevronUp, QrCode, X } from 'lucide-react';
@@ -9,6 +10,20 @@ const FORMAT_LABEL: Record<SubLinkInfo['format'], string> = {
     v2ray: 'V2Ray / Shadowrocket',
     clash: 'Clash',
     singbox: 'sing-box',
+};
+
+/** 转格式：从一条已存订阅生成其它客户端的订阅。V2Ray / sing-box 存的是链接列表，
+ * 能互相转、能转 Clash；Clash 存的是 YAML，转不回链接列表，所以不提供转出。 */
+const CONVERT_TARGETS: Record<SubLinkInfo['format'], Array<{ format: 'v2ray' | 'clash' | 'singbox'; label: string }>> = {
+    v2ray: [
+        { format: 'clash', label: 'Clash' },
+        { format: 'singbox', label: 'sing-box' },
+    ],
+    singbox: [
+        { format: 'v2ray', label: 'V2Ray / Shadowrocket' },
+        { format: 'clash', label: 'Clash' },
+    ],
+    clash: [],
 };
 
 function formatTime(ts: number): string {
@@ -38,6 +53,49 @@ export function SubLinkManager() {
     const [qrTarget, setQrTarget] = useState<SubLinkInfo | null>(null);
     const [qrUrl, setQrUrl] = useState('');
     const [qrErr, setQrErr] = useState('');
+    const [converting, setConverting] = useState<string | null>(null);
+
+    /** 转格式：拉回这条订阅的原始内容，解出节点链接，再按目标格式重新渲染、存成一条新订阅。 */
+    const handleConvert = async (item: SubLinkInfo, target: 'v2ray' | 'clash' | 'singbox') => {
+        const key = `${item.id}:${target}`;
+        setConverting(key);
+        try {
+            const content = await getSubContent(item.id);
+            const lines = decodeSubscription(content);
+            if (lines.length === 0) {
+                showToast('这条订阅里没有可转换的节点', 'error');
+                return;
+            }
+            let rendered = '';
+            let note = '';
+            if (target === 'clash') {
+                const r = clashYaml(lines);
+                if (!r.yaml) {
+                    showToast('这些节点转不成 Clash 格式（全部不支持）', 'error');
+                    return;
+                }
+                rendered = r.yaml;
+                if (r.skipped > 0) note = `，已跳过 ${r.skipped} 条不支持的节点`;
+            } else if (target === 'singbox') {
+                const r = singboxLinks(lines);
+                if (r.links.length === 0) {
+                    showToast('这些节点转不成 sing-box 格式（全部不支持）', 'error');
+                    return;
+                }
+                rendered = encodeSubscription(r.links);
+                if (r.dropped > 0) note = `，已去掉 ${r.dropped} 条不支持的节点`;
+            } else {
+                rendered = encodeSubscription(lines);
+            }
+            await createSubLink(target, rendered);
+            showToast(`${FORMAT_LABEL[target]}订阅已生成${note}`, 'success');
+            await loadData();
+        } catch (e) {
+            showToast(`转换失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+        } finally {
+            setConverting(null);
+        }
+    };
 
     /** 二维码里放的是这条订阅链接本身（短地址，好扫）；客户端扫码后从链接拉订阅。 */
     const openQr = async (item: SubLinkInfo) => {
@@ -195,12 +253,30 @@ export function SubLinkManager() {
                             <p className="font-mono text-xs text-gray-400 dark:text-gray-500 truncate mt-1" title={`${window.location.origin}${item.url}`}>
                                 {window.location.origin}{item.url}
                             </p>
+                            {CONVERT_TARGETS[item.format].length > 0 ? (
+                                <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                                    <span className="text-xs text-gray-400 dark:text-gray-500">转格式：</span>
+                                    {CONVERT_TARGETS[item.format].map((t) => (
+                                        <button
+                                            key={t.format}
+                                            type="button"
+                                            onClick={() => void handleConvert(item, t.format)}
+                                            disabled={converting === `${item.id}:${t.format}`}
+                                            className="shrink-0 flex items-center px-2.5 py-1 text-xs font-medium text-blue-800 bg-blue-100 rounded-full hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                        >
+                                            {converting === `${item.id}:${t.format}` ? '生成中…' : `生成${t.label}`}
+                                        </button>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="text-xs text-gray-400 dark:text-gray-500 mt-1.5">Clash 存的是 YAML，转不回其它格式；要其它格式请从 V2Ray / sing-box 那条转。</p>
+                            )}
                         </div>
                     ))}
                 </div>
             )}
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">
-                每点一次「生成链接」就存一个文件；内容相同的订阅（比如以前 V2Ray 和 Shadowrocket 各存的一份）只显示一条，删的时候整组一起删。V2Ray / Shadowrocket 共用一条，Clash、sing-box 各存各的。删掉后这个链接就拉不到了，客户端里已导入的订阅不会自动消失，要在客户端里自己删。
+                每点一次「生成链接」就存一个文件；内容相同的订阅（比如以前 V2Ray 和 Shadowrocket 各存的一份）只显示一条，删的时候整组一起删。V2Ray / Shadowrocket 共用一条，Clash、sing-box 各存各的。删掉后这个链接就拉不到了，客户端里已导入的订阅不会自动消失，要在客户端里自己删。每条订阅下面可以「转格式」，从这条直接生成其它客户端的订阅，不用重新裂变。
             </p>
             {qrTarget && (
                 <div

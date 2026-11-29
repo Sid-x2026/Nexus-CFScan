@@ -192,6 +192,15 @@ export async function deleteSubLink(id: string): Promise<void> {
     return handleResponse<void>(response);
 }
 
+/** 订阅管理：拉取一条已存订阅的原始内容（公开接口，客户端拉订阅走的也是它），供转格式用。 */
+export async function getSubContent(id: string): Promise<string> {
+    const response = await fetch(`/api/sub?id=${encodeURIComponent(id)}`);
+    if (!response.ok) {
+        throw new Error(response.status === 404 ? '订阅不存在或已删除' : `拉取订阅失败（${response.status}）`);
+    }
+    return response.text();
+}
+
 export async function getThirdPartySources(): Promise<string[]> {
     // 添加时间戳防止缓存
     return handleResponse<string[]>(await authedFetch(`/api/sources?t=${Date.now()}`));
