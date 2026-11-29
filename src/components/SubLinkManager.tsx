@@ -6,7 +6,7 @@ import { useConfirm } from './ConfirmDialog';
 import { Link2, Copy, Trash2, RotateCw, ChevronDown, ChevronUp, QrCode, X } from 'lucide-react';
 
 const FORMAT_LABEL: Record<SubLinkInfo['format'], string> = {
-    v2ray: 'V2Ray',
+    v2ray: 'V2Ray / Shadowrocket',
     clash: 'Clash',
     singbox: 'sing-box',
 };
@@ -88,18 +88,24 @@ export function SubLinkManager() {
         }
     };
 
+    /** 删除：内容相同的文件是一组，整组一起删（以前 V2Ray 和 Shadowrocket 各存一份时会是 2 个文件）。 */
     const handleDelete = async (item: SubLinkInfo) => {
-        const ok = await confirm(`确定要删除这条订阅吗？\n${FORMAT_LABEL[item.format]} · ${formatTime(item.createdAt)}\n删掉后这个链接就拉不到了，客户端里已导入的订阅不会自动消失，要在客户端里自己删。`, {
+        const dupNote = item.count > 1 ? `\n这条订阅内容相同的文件有 ${item.count} 个，会一起删除。` : '';
+        const ok = await confirm(`确定要删除这条订阅吗？\n${FORMAT_LABEL[item.format]} · ${formatTime(item.createdAt)}${dupNote}\n删掉后这个链接就拉不到了，客户端里已导入的订阅不会自动消失，要在客户端里自己删。`, {
             confirmText: '确定删除',
         });
         if (!ok) return;
         setDeleting(item.id);
         try {
-            await deleteSubLink(item.id);
+            const ids = item.ids && item.ids.length > 0 ? item.ids : [item.id];
+            for (const id of ids) {
+                await deleteSubLink(id);
+            }
             setItems((prev) => prev.filter((i) => i.id !== item.id));
             showToast('订阅已删除', 'success');
         } catch (e) {
-            showToast(`删除失败：${e instanceof Error ? e.message : '未知错误'}`, 'error');
+            showToast(`删除失败：${e instanceof Error ? e.message : '未知错误'}，请点刷新看还剩几条`, 'error');
+            void loadData();
         } finally {
             setDeleting(null);
         }
@@ -155,6 +161,11 @@ export function SubLinkManager() {
                                 <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-300">
                                     {FORMAT_LABEL[item.format]}
                                 </span>
+                                {item.count > 1 && (
+                                    <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-300" title={`内容相同的文件有 ${item.count} 个，已合并显示，删除时一起删除`}>
+                                        已合并 {item.count} 条
+                                    </span>
+                                )}
                                 <span className="text-sm text-gray-700 dark:text-gray-200">{formatTime(item.createdAt)}</span>
                                 <span className="text-xs text-gray-400 dark:text-gray-500">{formatSize(item.size)}</span>
                                 <span className="flex-1" />
@@ -189,7 +200,7 @@ export function SubLinkManager() {
                 </div>
             )}
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">
-                每点一次「生成链接」就存一个文件，删一个链接就是删那一个文件；V2Ray / Shadowrocket 共用一条，Clash、sing-box 各存各的。删掉后这个链接就拉不到了，客户端里已导入的订阅不会自动消失，要在客户端里自己删。
+                每点一次「生成链接」就存一个文件；内容相同的订阅（比如以前 V2Ray 和 Shadowrocket 各存的一份）只显示一条，删的时候整组一起删。V2Ray / Shadowrocket 共用一条，Clash、sing-box 各存各的。删掉后这个链接就拉不到了，客户端里已导入的订阅不会自动消失，要在客户端里自己删。
             </p>
             {qrTarget && (
                 <div

@@ -24,6 +24,21 @@ function randomId(): string {
   return Array.from(bytes, (b) => b.toString(36).padStart(2, '0')).join('').slice(0, 12);
 }
 
+/** 内容哈希：同一份订阅反复生成会产生多个文件（以前 V2Ray 和 Shadowrocket 各存一份），
+ * 列表按（格式+内容哈希）分组，内容相同只显示一条，删的时候整组一起删。 */
+function contentHash(s: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = (Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)) >>> 0;
+  h2 = (Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)) >>> 0;
+  return h2.toString(16) + h1.toString(16);
+}
+
 export const onRequestPost: PagesFunction<Env> = async (context) => {
   const { request, env } = context;
   try {
@@ -80,18 +95,32 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         throw new Error('KV 存储未绑定，请检查 Cloudflare Pages 设置 (变量名应为 IP_KV)');
       }
       const listed = await env.IP_KV.list({ prefix: 'sub:', limit: 100 });
-      const items: Array<{ id: string; format: SubFormat; createdAt: number; size: number }> = [];
+      // 按（格式+内容哈希）分组：同一份订阅反复生成只显示一条，代表取最早生成的那份，
+      // ids 是整组的文件 id，删的时候一起删
+      const groups = new Map<string, { id: string; format: SubFormat; createdAt: number; size: number; ids: string[] }>();
       for (const key of listed.keys) {
         const id = key.name.slice('sub:'.length);
         const raw = await env.IP_KV.get(key.name);
         if (!raw) continue;
         try {
           const data = JSON.parse(raw) as { format: SubFormat; content: string; createdAt: number };
-          items.push({ id, format: data.format, createdAt: data.createdAt || 0, size: data.content?.length || 0 });
+          if (!data || typeof data.content !== 'string') continue;
+          const gkey = `${data.format}:${contentHash(data.content)}`;
+          const g = groups.get(gkey);
+          if (g) {
+            g.ids.push(id);
+            if ((data.createdAt || 0) < g.createdAt) {
+              g.createdAt = data.createdAt || 0;
+              g.id = id;
+            }
+          } else {
+            groups.set(gkey, { id, format: data.format, createdAt: data.createdAt || 0, size: data.content.length, ids: [id] });
+          }
         } catch {
           // 坏数据跳过
         }
       }
+      const items = [...groups.values()].map((g) => ({ id: g.id, format: g.format, createdAt: g.createdAt, size: g.size, count: g.ids.length, ids: g.ids }));
       items.sort((a, b) => b.createdAt - a.createdAt);
       return new Response(JSON.stringify({ ok: true, items }), {
         headers: { 'Content-Type': 'application/json' },

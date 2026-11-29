@@ -171,11 +171,16 @@ export interface SubLinkInfo {
     createdAt: number;
     size: number;
     url: string;
+    /** 内容相同的文件数（以前 V2Ray 和 Shadowrocket 各存一份时会是 2），1 为只有一份 */
+    count: number;
+    /** 这组所有文件的 id，删的时候一起删 */
+    ids: string[];
 }
 
-/** 订阅管理：列出 KV 里所有已生成的订阅链接（只要元数据，不含内容），要登录。 */
+/** 订阅管理：列出 KV 里所有已生成的订阅链接（只要元数据，不含内容），要登录。
+ * 内容相同的文件已在后端合并成一条返回，count 是这组的文件数。 */
 export async function listSubLinks(): Promise<SubLinkInfo[]> {
-    const data = await handleResponse<{ ok: boolean; items: Array<{ id: string; format: 'v2ray' | 'clash' | 'singbox'; createdAt: number; size: number }> }>(
+    const data = await handleResponse<{ ok: boolean; items: Array<{ id: string; format: 'v2ray' | 'clash' | 'singbox'; createdAt: number; size: number; count: number; ids: string[] }> }>(
         await authedFetch('/api/sub?list=1'),
     );
     return data.items.map((it) => ({ ...it, url: `/api/sub?id=${it.id}` }));
