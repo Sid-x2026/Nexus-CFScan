@@ -73,8 +73,6 @@ type ScanPayload struct {
 	ProbeHost    string   `json:"probeHost,omitempty"`
 	Rounds       int      `json:"rounds"`
 	LossLimit    float64  `json:"lossLimit"`
-	JitterStable int      `json:"jitterStable"`
-	JitterBackup int      `json:"jitterBackup"`
 	ScanMode     string   `json:"scanMode"`
 	PortMode     string   `json:"portMode"`
 	ColoFilter   []string `json:"coloFilter"`
@@ -849,11 +847,20 @@ func handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Defaults (same as the frontend's DEFAULT_SCAN_PARAMS).
+	// 扫描固定 1 轮粗筛；超时不再由前端传，后端按线程数自动算：
+	// 超时 = 1500 + 线程数×50，最低 2000，封顶 5000；
+	// TopN 不传（0）= 返回全部达标结果，不截取。
 	if p.Threads < 1 {
-		p.Threads = 8
+		p.Threads = 32
 	}
 	if p.TimeoutMs <= 0 {
-		p.TimeoutMs = 5000
+		p.TimeoutMs = 1500 + p.Threads*50
+		if p.TimeoutMs < 2000 {
+			p.TimeoutMs = 2000
+		}
+		if p.TimeoutMs > 5000 {
+			p.TimeoutMs = 5000
+		}
 	}
 	if p.LatencyLimit <= 0 {
 		p.LatencyLimit = 180
@@ -862,22 +869,13 @@ func handleScan(w http.ResponseWriter, r *http.Request) {
 		p.LossLimit = 10
 	}
 	if p.Rounds < 1 {
-		p.Rounds = 3
-	}
-	if p.JitterStable <= 0 {
-		p.JitterStable = 50
-	}
-	if p.JitterBackup <= 0 {
-		p.JitterBackup = 100
+		p.Rounds = 1
 	}
 	if p.ScanMode != "httping" {
 		p.ScanMode = "tcping"
 	}
 	if p.ColoFilter == nil {
 		p.ColoFilter = append([]string(nil), defaultColoFilter...)
-	}
-	if p.TopN <= 0 {
-		p.TopN = 20
 	}
 	p.ProbeHost = strings.TrimSpace(p.ProbeHost)
 	// NOTE: portMode is accepted but not acted on — the frontend already

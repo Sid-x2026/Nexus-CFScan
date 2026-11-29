@@ -165,6 +165,28 @@ export async function createSubLink(
     return handleResponse<{ id: string; url: string }>(response);
 }
 
+export interface SubLinkInfo {
+    id: string;
+    format: 'v2ray' | 'clash' | 'singbox';
+    createdAt: number;
+    size: number;
+    url: string;
+}
+
+/** 订阅管理：列出 KV 里所有已生成的订阅链接（只要元数据，不含内容），要登录。 */
+export async function listSubLinks(): Promise<SubLinkInfo[]> {
+    const data = await handleResponse<{ ok: boolean; items: Array<{ id: string; format: 'v2ray' | 'clash' | 'singbox'; createdAt: number; size: number }> }>(
+        await authedFetch('/api/sub?list=1'),
+    );
+    return data.items.map((it) => ({ ...it, url: `/api/sub?id=${it.id}` }));
+}
+
+/** 订阅管理：删除一条已生成的订阅链接（删掉 KV 里的 key，链接就失效），要登录。 */
+export async function deleteSubLink(id: string): Promise<void> {
+    const response = await authedFetch(`/api/sub?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    return handleResponse<void>(response);
+}
+
 export async function getThirdPartySources(): Promise<string[]> {
     // 添加时间戳防止缓存
     return handleResponse<string[]>(await authedFetch(`/api/sources?t=${Date.now()}`));

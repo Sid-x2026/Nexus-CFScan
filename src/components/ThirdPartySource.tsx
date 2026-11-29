@@ -7,17 +7,30 @@ import { parseDirectEntries } from '../utils/scanner';
 const LINE_HEIGHT = 24;
 const THIRD_DIRECT_KEY = 'THIRD_PARTY_DIRECT_ENTRIES';
 
+/** 一行是不是链接源：http:// 或 https:// 开头 */
+const isUrlLine = (line: string) => /^https?:\/\//i.test(line.trim());
+
+/** 把合并输入框的内容拆成两份：链接源（存后端）与直接条目（存浏览器本地） */
+function splitCombined(text: string): { urls: string[]; direct: string[] } {
+    const urls: string[] = [];
+    const direct: string[] = [];
+    for (const raw of text.split('\n')) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (isUrlLine(line)) urls.push(line);
+        else direct.push(line);
+    }
+    return { urls, direct };
+}
+
 export function ThirdPartySource() {
-    const [urls, setUrls] = useState('');
+    // 合并输入框：一行一个，URL 当链接源、IP/域名当直接条目，自动分辨；
+    // 保存时拆开存：链接源走后端，条目存浏览器本地；打开时再合起来显示。
+    const [combinedText, setCombinedText] = useState('');
     const [loading, setLoading] = useState(false);
     const [isSaving, setIsSaving] = useState(false);
     const [scrollTop, setScrollTop] = useState(0);
     const taRef = useRef<HTMLTextAreaElement>(null);
-    // 直接条目（粘贴的 IP/域名、本地上传的文件内容）：存在浏览器本地，
-    // 扫描时前端直接解析，不经过后端拉取；URL 列表仍走后端保存与拉取。
-    const [directText, setDirectText] = useState<string>(
-        () => localStorage.getItem(THIRD_DIRECT_KEY) || ''
-    );
     // 自定义源平时基本不动，默认收起来省地方；点一下展开，状态记在浏览器里
     const [collapsed, setCollapsed] = useState(() => {
         try { return localStorage.getItem('CF_THIRD_PARTY_COLLAPSED') !== '0'; } catch { return true; }
@@ -30,9 +43,19 @@ export function ThirdPartySource() {
             setLoading(true);
             try {
                 const data = await getThirdPartySources();
-                if (Array.isArray(data)) {
-                    setUrls(data.join('\n'));
+                const backendLines = Array.isArray(data) ? data : [];
+                let localDirect = '';
+                try { localDirect = localStorage.getItem(THIRD_DIRECT_KEY) || ''; } catch { /* 忽略 */ }
+                // 合起来显示，去重（后端列表里可能已有和本地相同的直接条目）
+                const seen = new Set<string>();
+                const merged: string[] = [];
+                for (const line of [...backendLines, ...localDirect.split('\n')]) {
+                    const t = line.trim();
+                    if (!t || seen.has(t)) continue;
+                    seen.add(t);
+                    merged.push(t);
                 }
+                setCombinedText(merged.join('\n'));
             } catch (error) {
                 console.error('Failed to load third-party sources:', error);
             } finally {
@@ -46,12 +69,10 @@ export function ThirdPartySource() {
         if (loading) return;
         setIsSaving(true);
         try {
-            const urlList = urls.split('\n')
-                .map(url => url.trim())
-                .filter(url => url !== '');
-
-            await saveThirdPartySources(urlList);
-            showToast('第三方源保存成功', 'success');
+            const { urls, direct } = splitCombined(combinedText);
+            await saveThirdPartySources(urls);
+            try { localStorage.setItem(THIRD_DIRECT_KEY, direct.join('\n')); } catch { /* 忽略 */ }
+            showToast(`已保存：链接源 ${urls.length} 条 · 直接条目 ${direct.length} 条`, 'success');
         } catch (error) {
             console.error('Failed to save third-party sources:', error);
             showToast('保存失败', 'error');
@@ -61,26 +82,17 @@ export function ThirdPartySource() {
     };
 
     // 行数 = 内容行数（至少 1 行，保证空内容也有一行阴影）
-    const lineCount = Math.max(urls.split('\n').length, 1);
-    const directCount = parseDirectEntries(directText).length;
-
-    const handleDirectSave = () => {
-        try {
-            localStorage.setItem(THIRD_DIRECT_KEY, directText);
-            showToast(`直接条目已保存，共 ${directCount} 条`, 'success');
-        } catch {
-            showToast('保存失败', 'error');
-        }
-    };
+    const lineCount = Math.max(combinedText.split('\n').length, 1);
+    const { urls: urlList, direct: directLines } = splitCombined(combinedText);
+    const directCount = parseDirectEntries(directLines.join('\n')).length;
 
     const handleUploadFile = async (file: File | undefined) => {
         if (!file) return;
         try {
             const text = await file.text();
-            const merged = [directText, text].filter(Boolean).join('\n');
-            setDirectText(merged);
-            localStorage.setItem(THIRD_DIRECT_KEY, merged);
-            showToast(`已导入文件 ${file.name}，直接条目共 ${parseDirectEntries(merged).length} 条`, 'success');
+            const merged = [combinedText, text].filter(Boolean).join('\n');
+            setCombinedText(merged);
+            showToast(`已导入文件 ${file.name}，点保存后生效`, 'success');
         } catch {
             showToast('读取文件失败', 'error');
         }
@@ -94,6 +106,20 @@ export function ThirdPartySource() {
                     <h2 className="text-2xl font-semibold text-gray-700 dark:text-gray-200">自定义 IP 源</h2>
                 </div>
                 <div className="flex items-center gap-2">
+                    <input
+                        ref={fileRef}
+                        type="file"
+                        accept=".txt,.csv"
+                        className="hidden"
+                        onChange={(e) => { void handleUploadFile(e.target.files?.[0]); e.target.value = ''; }}
+                    />
+                    <button
+                        onClick={() => fileRef.current?.click()}
+                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-600 bg-indigo-100 rounded-full hover:bg-indigo-200 dark:bg-indigo-900/50 dark:text-indigo-300 dark:hover:bg-indigo-800/50 transition-colors"
+                    >
+                        <Upload className="w-3.5 h-3.5" />
+                        本地上传 txt / csv
+                    </button>
                     <button
                         onClick={handleSave}
                         disabled={isSaving || loading}
@@ -119,7 +145,7 @@ export function ThirdPartySource() {
             </div>
             {collapsed ? (
                 <p className="text-sm text-gray-500 dark:text-gray-400">
-                    链接源 {urls.split('\n').map(s => s.trim()).filter(Boolean).length} 条 · 直接条目 {directCount} 条
+                    链接源 {urlList.length} 条 · 直接条目 {directCount} 条
                 </p>
             ) : (
                 <>
@@ -155,53 +181,17 @@ export function ThirdPartySource() {
                     </div>
                     <textarea
                         ref={taRef}
-                        value={urls}
-                        onChange={(e) => setUrls(e.target.value)}
+                        value={combinedText}
+                        onChange={(e) => setCombinedText(e.target.value)}
                         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-                        placeholder="请输入接口地址，例如：&#10;https://api.example.com/ips&#10;https://other.source/list"
+                        placeholder={'一行一个，链接和 IP 可以混着贴，自动分辨：\nhttps://api.example.com/ips\n104.16.12.34\n104.16.12.34:8443\nsaas.example.com'}
                         className="relative w-full h-full pb-2 pl-3 pr-3 border-0 bg-transparent dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none resize-none overflow-auto transition-colors"
                         style={{ lineHeight: `${LINE_HEIGHT}px` }}
                         disabled={loading || isSaving}
                     />
                 </div>
             </div>
-            <p className="text-xs text-gray-400 dark:text-gray-500 mt-2">上方为链接源（后端拉取）。下方为直接条目与本地上传，与链接源合并扫描。</p>
-
-            {/* 直接条目：粘贴 IP/域名 + 本地上传 txt/csv */}
-            <div className="mt-4">
-                <div className="flex flex-wrap items-center gap-3 mb-2">
-                    <h3 className="font-bold text-gray-600 dark:text-gray-300">直接条目（IP / 域名）</h3>
-                    <span className="text-xs text-gray-400 dark:text-gray-500">已填 {directCount} 条</span>
-                    <input
-                        ref={fileRef}
-                        type="file"
-                        accept=".txt,.csv"
-                        className="hidden"
-                        onChange={(e) => { void handleUploadFile(e.target.files?.[0]); e.target.value = ''; }}
-                    />
-                    <button
-                        onClick={() => fileRef.current?.click()}
-                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-600 bg-indigo-100 rounded-full hover:bg-indigo-200 dark:bg-indigo-900/50 dark:text-indigo-300 dark:hover:bg-indigo-800/50 transition-colors"
-                    >
-                        <Upload className="w-3.5 h-3.5" />
-                        本地上传 txt / csv
-                    </button>
-                    <button
-                        onClick={handleDirectSave}
-                        className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-600 bg-indigo-100 rounded-full hover:bg-indigo-200 dark:bg-indigo-900/50 dark:text-indigo-300 dark:hover:bg-indigo-800/50 transition-colors"
-                    >
-                        <Save className="w-3.5 h-3.5" />
-                        保存直接条目
-                    </button>
-                </div>
-                <textarea
-                    value={directText}
-                    onChange={(e) => setDirectText(e.target.value)}
-                    placeholder={'每行一个 IP 或域名，可带端口，例如：\n104.16.12.34\n104.16.12.34:8443\nsaas.example.com'}
-                    rows={4}
-                    className="w-full p-3 border rounded-md text-sm font-mono dark:bg-gray-700 dark:border-gray-600 dark:text-white focus:ring-2 focus:ring-indigo-500 outline-none resize-y"
-                />
-            </div>
+            <p className="text-xs text-gray-400 dark:text-gray-500 mt-2">链接（http 开头）走后端拉取，IP / 域名当直接条目，保存时自动分开存，扫描时合起来扫。本地上传的文件内容也会追加到这里，点保存后生效。</p>
                 </>
             )}
         </div>

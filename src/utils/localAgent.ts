@@ -89,31 +89,20 @@ export interface AgentProgress {
 export interface AgentScanPayload {
     targets: { host: string; ip: string; port: number; source?: string }[];
     threads: number;
-    timeoutMs: number;
     latencyLimit: number;
     sni?: string;
     httpHost?: string;
     source?: SourceKind;
-    /** 探针域名（节点域名，如 jpagxr.sidns.xyz）：后端用它当 SNI 做连通性
-     *  探针；留空则用 speed.cloudflare.com。由 ScannerConfig 的探针域名输入框提供。 */
-    probeHost?: string;
-    /** 测速轮次，默认 3 */
+    /** 扫描轮次，固定 1 */
     rounds?: number;
-    /** 丢包上限（%），3 次均须达标，默认 10 */
+    /** 丢包上限（%），1 轮只有 0% 或 100%，默认 10 */
     lossLimit?: number;
-    /** 抖动分档上限（ms）：≤ jitterStable 优先，≤ jitterBackup 备用，超过降级 */
-    jitterStable?: number;
-    jitterBackup?: number;
     /** 扫描方式：tcping（TCP 握手延迟）或 httping（HTTP TTFB） */
     scanMode?: 'tcping' | 'httping';
     /** 端口模式：fixed 固定端口，random 从 CF_PORTS 中随机 */
     portMode?: 'fixed' | 'random';
     /** 机房筛选，默认仅亚洲 HKG/NRT/SIN/ICN/TPE */
     coloFilter?: string[];
-    /** 输出数量，按延迟排序取前 N 条，默认 20 */
-    topN?: number;
-    /** 测速地址，'auto' 为后端自动选择 */
-    speedUrl?: string;
 }
 
 export type AgentProbeResult =

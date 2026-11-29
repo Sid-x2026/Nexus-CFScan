@@ -61,47 +61,28 @@ export interface ScanResult {
     resolvedIp?: string;
 }
 
-/** 前端可自定义的扫描参数（保存后下次沿用，见 DEFAULT_SCAN_PARAMS） */
+/** 前端可自定义的扫描参数（保存后下次沿用，见 DEFAULT_SCAN_PARAMS）。
+ *  扫描只做 1 轮初步筛选（延迟 + 丢包），不拿抖动做分档；抖动只在下面已保存库
+ *  测试时显示（三轮延迟的最大值 - 最小值），由抖动筛选过滤。轮数、超时、
+ *  测速地址、输出数量、探针域名都不再是扫描参数。 */
 export interface ScanParams {
     count: number;          // 随机 IP 数量（CF/CM 源）
     threads: number;        // 并发线程数
-    latencyLimit: number;   // 延迟上限（ms），3 次取最好一次
-    lossLimit: number;      // 丢包上限（%），3 次均须达标
-    rounds: number;         // 测速轮次
-    jitterStable: number;   // 抖动分档：≤ 此值优先
-    jitterBackup: number;   // 抖动分档：≤ 此值为备用，超过则降级
-    timeoutMs: number;      // 单次请求超时（ms）
+    latencyLimit: number;   // 延迟上限（ms），1 轮测得的延迟
+    lossLimit: number;      // 丢包上限（%），1 轮只有 0% 或 100%
     coloFilter: string[];   // 机房筛选
-    topN: number;           // 输出数量（按延迟排序取前 N 条）
     scanMode: 'tcping' | 'httping'; // 扫描方式
-    speedUrl: string;       // 测速地址，'auto' 为自动选择
 }
 
 /** 扫描参数默认值（与 SHU 定好的规则一致） */
 export const DEFAULT_SCAN_PARAMS: ScanParams = {
     count: 500,
-    threads: 8,
+    threads: 32,
     latencyLimit: 180,
     lossLimit: 10,
-    rounds: 3,
-    jitterStable: 50,
-    jitterBackup: 100,
-    timeoutMs: 5000,
     coloFilter: [...ASIAN_COLOS],
-    topN: 20,
     scanMode: 'tcping',
-    speedUrl: 'auto',
 };
-
-export type JitterTier = 'stable' | 'backup' | 'demoted';
-
-/** 按抖动分档：≤ stable 优先，≤ backup 备用，超过降级 */
-export function jitterTier(jitterMs: number | undefined, params: Pick<ScanParams, 'jitterStable' | 'jitterBackup'>): JitterTier {
-    if (jitterMs === undefined) return 'stable';
-    if (jitterMs <= params.jitterStable) return 'stable';
-    if (jitterMs <= params.jitterBackup) return 'backup';
-    return 'demoted';
-}
 
 /**
  * 达标判定（与后端保持同一口径，前端再做一次兜底过滤）：

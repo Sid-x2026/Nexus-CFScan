@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { getScenes, getSceneResults, saveResults, deleteScene } from '../api';
-import { getLatencyColor, ScanResult, SOURCE_LABELS, DEFAULT_SCAN_PARAMS } from '../utils/scanner';
+import { getLatencyColor, ScanResult, SOURCE_LABELS } from '../utils/scanner';
 import {
     probeLocalAgent, probeSingle, speedSingle, latencySingle, DEFAULT_AGENT_PORT, AGENT_BUSY_ERROR,
     type SingleProbeResult, type SingleSpeedResult, type SingleLatencyResult,
@@ -39,8 +39,19 @@ interface FlatIpItem extends SavedIpData {
 export function SavedIpList() {
     const [items, setItems] = useState<FlatIpItem[]>([]);
     const [loading, setLoading] = useState(false);
-    const [selectedScenes, setSelectedScenes] = useState<Set<string>>(new Set());
+    /** IP仓库：下拉单选，一次只看一个库；'all' 为全部库（默认，和原来全选一致），值记在浏览器里 */
+    const [selectedScene, setSelectedScene] = useState<string>(() => {
+        try { return localStorage.getItem('CF_SAVED_SCENE') || 'all'; } catch { return 'all'; }
+    });
     const [selectedItems, setSelectedItems] = useState<Set<string>>(new Set());
+    /** 探针域名：节点域名（如 jpagxr.sidns.xyz），下面测试时后端用它当 SNI 做
+     *  连通性探针；留空用 speed.cloudflare.com。值记在浏览器里，和扫描页共用。 */
+    const [probeHost, setProbeHost] = useState<string>(
+        () => { try { return localStorage.getItem(PROBE_HOST_KEY) || ''; } catch { return ''; } }
+    );
+    useEffect(() => {
+        try { localStorage.setItem(PROBE_HOST_KEY, probeHost.trim()); } catch { /* 忽略 */ }
+    }, [probeHost]);
     /** 场景管理面板是否展开：列出每个场景的名字和个数，可直接删除场景 */
     const [showSceneManage, setShowSceneManage] = useState(false);
     /** 另存为：把勾选的 IP 另存成一个新场景名，点了按钮弹出框输入名字 */
@@ -68,6 +79,10 @@ export function SavedIpList() {
     /** 下载速度下限筛选：只显示速度 ≥ 该值的 IP；没测过速度的不算达标，也隐藏；值记在浏览器里 */
     const [speedMin, setSpeedMin] = useState<string>(() => {
         try { return localStorage.getItem('CF_SAVED_SPEED_MIN') || ''; } catch { return ''; }
+    });
+    /** 抖动上限筛选：只显示抖动 ≤ 该值的 IP；没测过抖动的不算达标，也隐藏；值记在浏览器里 */
+    const [jitterMax, setJitterMax] = useState<string>(() => {
+        try { return localStorage.getItem('CF_SAVED_JITTER_MAX') || ''; } catch { return ''; }
     });
     // 已保存列表平时不常翻，支持收起；状态记在浏览器里，默认展开
     const [collapsed, setCollapsed] = useState(() => {
@@ -158,21 +173,18 @@ export function SavedIpList() {
         try { return (localStorage.getItem(PROBE_HOST_KEY) || '').trim(); } catch { return ''; }
     };
 
-    /** 测延迟沿用扫描页的参数：轮次 / 超时 / 方式，改扫描参数即改这里 */
+    /** 测延迟固定 3 轮、超时 3000ms：下面精选要 3 遍拉开时间测抖动，
+     *  不再沿用扫描页的参数（扫描已是 1 轮粗筛）。方式仍读扫描页的设置。 */
     const readLatencyParams = (): { rounds: number; timeoutMs: number; scanMode: 'tcping' | 'httping' } => {
-        const fallback = { rounds: DEFAULT_SCAN_PARAMS.rounds, timeoutMs: DEFAULT_SCAN_PARAMS.timeoutMs, scanMode: DEFAULT_SCAN_PARAMS.scanMode };
+        let scanMode: 'tcping' | 'httping' = 'tcping';
         try {
             const raw = localStorage.getItem(SCAN_PARAMS_KEY);
-            if (!raw) return fallback;
-            const p = JSON.parse(raw);
-            return {
-                rounds: typeof p.rounds === 'number' && p.rounds >= 1 && p.rounds <= 5 ? p.rounds : fallback.rounds,
-                timeoutMs: typeof p.timeoutMs === 'number' && p.timeoutMs > 0 ? p.timeoutMs : fallback.timeoutMs,
-                scanMode: p.scanMode === 'httping' ? 'httping' : 'tcping',
-            };
-        } catch {
-            return fallback;
-        }
+            if (raw) {
+                const p = JSON.parse(raw);
+                if (p.scanMode === 'httping') scanMode = 'httping';
+            }
+        } catch { /* 忽略 */ }
+        return { rounds: 3, timeoutMs: 3000, scanMode };
     };
 
     /**
@@ -529,7 +541,11 @@ export function SavedIpList() {
             // 3. 扁平化数组
             const allItems = resultsArray.flat();
             setItems(allItems);
-            setSelectedScenes(new Set(allItems.map(i => i.sceneName)));
+            // 当前选的库被删空了就回到全部
+            setSelectedScene((prev) => {
+                if (prev === 'all') return prev;
+                return allItems.some((i) => i.sceneName === prev) ? prev : 'all';
+            });
         } catch (e) {
             console.error('Failed to load saved IPs', e);
         } finally {
@@ -557,8 +573,9 @@ export function SavedIpList() {
     const effectiveRegion = regionOptions.some(r => r.colo === selectedRegion) ? selectedRegion : 'all';
     const latencyMaxNum = /^\d+$/.test(latencyMax.trim()) ? parseInt(latencyMax.trim(), 10) : null;
     const speedMinNum = /^\d+(\.\d+)?$/.test(speedMin.trim()) ? parseFloat(speedMin.trim()) : null;
+    const jitterMaxNum = /^\d+$/.test(jitterMax.trim()) ? parseInt(jitterMax.trim(), 10) : null;
     const filteredBySceneRegion = items.filter(i =>
-        selectedScenes.has(i.sceneName) &&
+        (selectedScene === 'all' || i.sceneName === selectedScene) &&
         (effectiveRegion === 'all' || i.colo === effectiveRegion)
     );
     /** 延迟上限：只留延迟 ≤ 上限的；延迟 -1（无数据）的不算达标，也隐藏 */
@@ -567,10 +584,15 @@ export function SavedIpList() {
         : filteredBySceneRegion.filter(i => i.latency >= 0 && i.latency <= latencyMaxNum);
     const latencyHiddenCount = filteredBySceneRegion.length - filteredByLatency.length;
     /** 下载速度下限：没测过速度的按 0 算，速度 ≥ 下限才留；下限 > 0 时没测过的自然被隐藏 */
-    const filteredItems = speedMinNum === null
+    const filteredBySpeed = speedMinNum === null
         ? filteredByLatency
         : filteredByLatency.filter(i => (i.speedMbps ?? 0) >= speedMinNum);
-    const speedHiddenCount = filteredByLatency.length - filteredItems.length;
+    const speedHiddenCount = filteredByLatency.length - filteredBySpeed.length;
+    /** 抖动上限：只留抖动 ≤ 上限的；没测过抖动的不算达标，也隐藏 */
+    const filteredItems = jitterMaxNum === null
+        ? filteredBySpeed
+        : filteredBySpeed.filter(i => i.jitterMs !== undefined && i.jitterMs <= jitterMaxNum);
+    const jitterHiddenCount = filteredBySpeed.length - filteredItems.length;
     /** 丢包显示取一位小数：33.33333333333333% → 33.3%，整数保持原样 */
     const lossText = (v?: number) => v === undefined ? '' : (Number.isInteger(v) ? String(v) : v.toFixed(1));
     /** 表头排序：没数据的（丢包/抖动留空）永远排最后，不参与方向翻转；下载速度没测过的按 0 算，当最慢的 */
@@ -594,6 +616,34 @@ export function SavedIpList() {
             default: return 0;
         }
     });
+    /** 顶部 IP/域名数：当前选中库里的去重总数，同一个 IP 在多个库里只算一次 */
+    const dedupCountInScope = useMemo(() => {
+        const seen = new Set<string>();
+        for (const item of items) {
+            if (selectedScene !== 'all' && item.sceneName !== selectedScene) continue;
+            seen.add(item.ip);
+        }
+        return seen.size;
+    }, [items, selectedScene]);
+    /** 已勾选数：只算当前选中库里打了勾的，切库后别的库的勾不算进来 */
+    const selectedInScopeCount = useMemo(() => {
+        let n = 0;
+        for (const item of items) {
+            if (selectedScene !== 'all' && item.sceneName !== selectedScene) continue;
+            if (selectedItems.has(itemKey(item))) n++;
+        }
+        return n;
+    }, [items, selectedItems, selectedScene]);
+    /** 当前选中库里已勾选的 key 集合：删除、另存为只对这个库的勾选动手 */
+    const selectedInScopeKeys = useMemo(() => {
+        const keys = new Set<string>();
+        for (const item of items) {
+            if (selectedScene !== 'all' && item.sceneName !== selectedScene) continue;
+            const key = itemKey(item);
+            if (selectedItems.has(key)) keys.add(key);
+        }
+        return keys;
+    }, [items, selectedItems, selectedScene]);
 
     /** 手动清零：把已勾选行的全部测试数据清掉（延迟、丢包、抖动、速度、探针），写回保存，测之前点一下 */
     const handleClearAll = async () => {
@@ -665,8 +715,8 @@ export function SavedIpList() {
     };
 
     const handleDeleteSelected = async () => {
-        if (selectedItems.size === 0) return;
-        const isConfirmed = await confirm(`确定要删除选中的 ${selectedItems.size} 个IP/域名吗？`, {
+        if (selectedInScopeCount === 0) return;
+        const isConfirmed = await confirm(`确定要删除选中的 ${selectedInScopeCount} 个IP/域名吗？`, {
             confirmText: '确定删除',
         });
         if (!isConfirmed) return;
@@ -675,14 +725,14 @@ export function SavedIpList() {
         try {
             const scenesToUpdate = new Set<string>();
             items.forEach(item => {
-                if (selectedItems.has(`${item.ip}:${item.port}#${item.sceneName}`)) {
+                if (selectedInScopeKeys.has(`${item.ip}:${item.port}#${item.sceneName}`)) {
                     scenesToUpdate.add(item.sceneName);
                 }
             });
 
             for (const scene of scenesToUpdate) {
                 const sceneItems = items.filter(i => i.sceneName === scene);
-                const keepItems = sceneItems.filter(item => !selectedItems.has(`${item.ip}:${item.port}#${item.sceneName}`));
+                const keepItems = sceneItems.filter(item => !selectedInScopeKeys.has(`${item.ip}:${item.port}#${item.sceneName}`));
 
                 if (keepItems.length === 0) {
                     // 删空了：直接删掉整个场景，不留空壳
@@ -712,11 +762,8 @@ export function SavedIpList() {
         try {
             await deleteScene(scene);
             setSelectedItems(new Set([...selectedItems].filter(id => !id.endsWith(`#${scene}`))));
-            setSelectedScenes(prev => {
-                const next = new Set(prev);
-                next.delete(scene);
-                return next;
-            });
+            // 删的正是当前选的库，回到全部
+            setSelectedScene((prev) => (prev === scene ? 'all' : prev));
             showToast(`场景「${scene}」已删除`, 'success');
             await loadData();
             // 通知裂变订阅刷新场景下拉，不用手动刷新页面
@@ -727,9 +774,10 @@ export function SavedIpList() {
         }
     };
 
-    /** 另存为：场景里二次扫完，把勾选的好的 IP 单独存到另外一个自定义场景里，原场景不动 */
+    /** 另存为：场景里二次扫完，把勾选的好的 IP 单独存到另外一个自定义场景里，原场景不动；
+     *  只存当前选中库里勾选的，别的库的勾选不带过来 */
     const handleSaveAsSelected = async () => {
-        const targets = items.filter((item) => selectedItems.has(itemKey(item)));
+        const targets = items.filter((item) => selectedInScopeKeys.has(itemKey(item)));
         if (targets.length === 0) {
             showToast('请先勾选要另存的 IP，二次扫完好的勾上再存', 'warning');
             return;
@@ -877,7 +925,7 @@ export function SavedIpList() {
                     <div className="flex items-center gap-3">
                         <ListChecks className="w-7 h-7 text-green-500" />
                         <h2 className="text-2xl font-semibold text-gray-700 dark:text-gray-200">已保存 IP 库</h2>
-                        <span className="px-2.5 py-0.5 bg-green-100 text-green-800 text-sm font-semibold rounded-full dark:bg-green-900 dark:text-green-300">{items.length} 个IP/域名</span>
+                        <span className="px-2.5 py-0.5 bg-green-100 text-green-800 text-sm font-semibold rounded-full dark:bg-green-900 dark:text-green-300">{dedupCountInScope} 个IP/域名</span>
                     </div>
                     <button
                         type="button"
@@ -901,47 +949,23 @@ export function SavedIpList() {
             ) : (
                 <>
                 <div className="flex flex-wrap items-center gap-3 p-3 bg-gray-50 dark:bg-gray-700 rounded-lg mb-4">
-                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap">场景过滤:</span>
-                    <div className="flex flex-wrap items-center gap-2">
-                        {uniqueScenes.map(scene => {
-                            const isSelected = selectedScenes.has(scene);
-                            return (
-                                <span
-                                    key={scene}
-                                    className={`inline-flex items-center rounded-full border transition-colors ${
-                                        isSelected
-                                            ? 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100 dark:bg-indigo-900/40 dark:text-indigo-200 dark:border-indigo-700/60 dark:hover:bg-indigo-800/60'
-                                            : 'bg-gray-100 text-gray-500 border-gray-200 dark:bg-gray-700 dark:text-gray-400 dark:border-gray-600'
-                                    }`}
-                                >
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            const newSet = new Set(selectedScenes);
-                                            if (newSet.has(scene)) newSet.delete(scene);
-                                            else newSet.add(scene);
-                                            setSelectedScenes(newSet);
-                                        }}
-                                        className="px-2.5 py-1 text-xs font-medium"
-                                    >
-                                        {scene}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        title={`删除场景 ${scene}`}
-                                        aria-label={`删除场景 ${scene}`}
-                                        onClick={(e) => {
-                                            e.stopPropagation();
-                                            void handleDeleteScene(scene);
-                                        }}
-                                        className="pr-2 pl-0.5 py-1 text-xs font-bold leading-none opacity-60 hover:opacity-100 hover:text-red-600"
-                                    >
-                                        ×
-                                    </button>
-                                </span>
-                                );
-                            })}
-                        </div>
+                    <span className="text-sm font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap">IP仓库:</span>
+                    <select
+                        value={selectedScene}
+                        onChange={(e) => {
+                            const v = e.target.value;
+                            setSelectedScene(v);
+                            try { localStorage.setItem('CF_SAVED_SCENE', v); } catch { /* 忽略 */ }
+                        }}
+                        className="px-2.5 py-1 text-xs font-medium text-gray-700 bg-white border border-gray-200 rounded-full hover:border-gray-300 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600 outline-none cursor-pointer"
+                        title="选一个 IP 库查看，只能选不能删，删库走场景管理"
+                    >
+                        <option value="all">全部（{items.length} 个）</option>
+                        {uniqueScenes.map((s) => {
+                            const count = items.filter((i) => i.sceneName === s).length;
+                            return <option key={s} value={s}>{s}（{count} 个）</option>;
+                        })}
+                    </select>
                         <span className="text-sm font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap ml-2">地区:</span>
                         <select
                             value={effectiveRegion}
@@ -992,16 +1016,27 @@ export function SavedIpList() {
                                 <span className="text-gray-400 dark:text-gray-500 font-normal">已隐藏 {speedHiddenCount} 个</span>
                             )}
                         </span>
-                        {/* 场景过滤行只留场景清空和场景管理；行勾选/删除移到下面第二行 */}
+                        <span className="flex items-center gap-1 text-xs font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap ml-2" title="只显示抖动不超过该值的 IP，没测过抖动的不显示；留空为全部显示">
+                            抖动 ≤
+                            <input
+                                type="text"
+                                inputMode="numeric"
+                                value={jitterMax}
+                                placeholder="不限"
+                                onChange={(e) => {
+                                    const v = e.target.value.replace(/[^\d]/g, '').slice(0, 5);
+                                    setJitterMax(v);
+                                    try { localStorage.setItem('CF_SAVED_JITTER_MAX', v); } catch { /* 忽略 */ }
+                                }}
+                                className="w-16 px-2 py-1 text-xs font-medium text-gray-700 bg-white border border-gray-200 rounded-full text-center dark:bg-gray-800 dark:text-gray-200 dark:border-gray-600 outline-none focus:border-indigo-400"
+                            />
+                            ms
+                            {jitterMaxNum !== null && jitterHiddenCount > 0 && (
+                                <span className="text-gray-400 dark:text-gray-500 font-normal">已隐藏 {jitterHiddenCount} 个</span>
+                            )}
+                        </span>
+                        {/* IP仓库只选不删；删库走场景管理 */}
                         <div className="flex flex-wrap items-center gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setSelectedScenes(new Set())}
-                                title="取消全部场景的显示"
-                                className="px-3 py-1 text-xs font-medium text-gray-800 bg-gray-100 rounded-full hover:bg-gray-200 dark:bg-gray-600 dark:text-gray-300 dark:hover:bg-gray-500 transition-colors"
-                            >
-                                清空
-                            </button>
                             <button
                                 type="button"
                                 onClick={() => setShowSceneManage(v => !v)}
@@ -1021,18 +1056,28 @@ export function SavedIpList() {
                                 >
                                     全选/反选
                                 </button>
-                                {selectedItems.size > 0 && (
+                                {selectedInScopeCount > 0 && (
                                     <button
                                         onClick={handleDeleteSelected}
                                         className="px-3 py-1 text-xs font-medium text-red-800 bg-red-100 rounded-full hover:bg-red-200 dark:bg-red-900 dark:text-red-300 dark:hover:bg-red-800 transition-colors"
                                     >
                                         <Trash2 className="w-3.5 h-3.5 mr-1 inline-block" />
-                                        删除选中 ({selectedItems.size})
+                                        删除选中 ({selectedInScopeCount})
                                     </button>
                                 )}
-                                <span className="text-xs text-gray-500 dark:text-gray-400">已勾选 {selectedItems.size} 个</span>
+                                <span className="text-xs text-gray-500 dark:text-gray-400">已勾选 {selectedInScopeCount} 个</span>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
+                            {/* 探针域名：填节点域名，下面测试时后端用它当 SNI 探这个 IP 通不通该节点；
+                             *  美日一起测时针对一个节点探，另一个节点的 IP 要换域名再探。留空用 speed.cloudflare.com */}
+                            <input
+                                type="text"
+                                value={probeHost}
+                                onChange={(e) => setProbeHost(e.target.value)}
+                                placeholder="探针域名，如 jpagxr.sidns.xyz，留空则用 speed.cloudflare.com"
+                                disabled={batchKind !== null}
+                                className="shadow appearance-none border rounded-full py-1 px-3 text-xs text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline disabled:opacity-50 w-72"
+                            />
                             {/* 批量测试：只测已勾选的行；探针+延迟+抖动一个按钮一次跑完，测速单独一个按钮；清零是手动的，点哪个测试按钮只清它对应的数据 */}
                             <button
                                 type="button"
@@ -1265,7 +1310,7 @@ export function SavedIpList() {
                     </button>
                     <button
                         onClick={() => {
-                            if (selectedItems.size === 0) {
+                            if (selectedInScopeCount === 0) {
                                 showToast('请先勾选要另存的 IP，二次扫完好的勾上再存', 'warning');
                                 return;
                             }
@@ -1289,7 +1334,7 @@ export function SavedIpList() {
                         onClick={(e) => e.stopPropagation()}
                     >
                         <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-200 mb-4">另存为新场景</h3>
-                        <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">已勾选 {selectedItems.size} 个 IP，存到一个新场景，原场景不动，新场景进场景管理。</p>
+                        <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">已勾选 {selectedInScopeCount} 个 IP，存到一个新场景，原场景不动，新场景进场景管理。</p>
                         <input
                             type="text"
                             autoFocus

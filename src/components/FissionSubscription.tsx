@@ -263,6 +263,8 @@ export function FissionSubscription() {
             const { url } = await createSubLink(format, row.content);
             const abs = `${window.location.origin}${url}`;
             setSubLinks((prev) => ({ ...prev, [row.key]: abs }));
+            // 通知订阅管理刷新列表，不用手动刷新页面
+            try { window.dispatchEvent(new CustomEvent('cf:sublinks-changed')); } catch { /* 忽略 */ }
             showToast(`${row.label}订阅链接已生成`, 'success');
         } catch (e) {
             console.error('Failed to create subscription link', e);

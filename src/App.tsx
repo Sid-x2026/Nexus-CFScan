@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { CloudflareIps } from './api';
 import { SavedIpList } from './components/SavedIpList';
 import { FissionSubscription } from './components/FissionSubscription';
+import { SubLinkManager } from './components/SubLinkManager';
 import { Login } from './components/Login';
 import { CloudflareIpList } from './components/CloudflareIpList';
 import { ThirdPartySource } from './components/ThirdPartySource';
@@ -168,6 +169,8 @@ function App() {
           <SavedIpList key={refreshKey} />
 
           <FissionSubscription key={refreshKey} />
+
+          <SubLinkManager />
 
         </main>
         

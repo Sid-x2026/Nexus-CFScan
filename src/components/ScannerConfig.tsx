@@ -49,8 +49,6 @@ interface IpScannerConfigAndControlProps {
 const SCAN_PARAMS_KEY = 'CF_SCAN_PARAMS';
 const DOMAIN_LIST_KEY = 'CF_DOMAIN_LIST';
 const THIRD_DIRECT_KEY = 'THIRD_PARTY_DIRECT_ENTRIES';
-/** 探针域名持久化：localStorage，下次打开自动沿用 */
-const PROBE_HOST_KEY = 'CF_PROBE_HOST';
 /** BestCF 域名列表（cmliu/CF-Pages-BestCF 的 cf_domains.txt），域名源一键导入 */
 const BESTCF_DOMAINS_URLS = [
     'https://raw.githubusercontent.com/cmliu/CF-Pages-BestCF/main/cf_domains.txt',
@@ -70,26 +68,14 @@ function loadSavedParams() {
 export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScannerConfigAndControlProps) {
     const saved = loadSavedParams();
     // ---------- 扫描参数（全部可自定义，改动即保存，下次沿用） ----------
+    // 扫描只做 1 轮初步筛选（延迟 + 丢包）；轮数、超时、测速地址、输出数量、
+    // 探针域名都不再是扫描参数：超时后端按线程数自动算，测速地址固定，
+    // 输出全部达标结果，探针域名移到下面已保存库的测试里用。
     const [count, setCount] = useState<string>(String(saved.count));
     const [threads, setThreads] = useState<string>(String(saved.threads));
     const [latencyLimit, setLatencyLimit] = useState<string>(String(saved.latencyLimit));
     const [lossLimit, setLossLimit] = useState<string>(String(saved.lossLimit));
-    const [rounds, setRounds] = useState<string>(String(saved.rounds));
-    const [jitterStable, setJitterStable] = useState<string>(String(saved.jitterStable));
-    const [jitterBackup, setJitterBackup] = useState<string>(String(saved.jitterBackup));
-    const [timeoutMs, setTimeoutMs] = useState<string>(String(saved.timeoutMs));
-    const [topN, setTopN] = useState<string>(String(saved.topN));
-    const [speedUrl, setSpeedUrl] = useState<string>(saved.speedUrl);
     const [scanMode, setScanMode] = useState<'tcping' | 'httping'>(saved.scanMode);
-    /** 探针域名：节点域名（如 jpagxr.sidns.xyz），后端用它当 SNI 做连通性探针；留空用 speed.cloudflare.com */
-    const [probeHost, setProbeHost] = useState<string>(
-        () => { try { return localStorage.getItem(PROBE_HOST_KEY) || ''; } catch { return ''; } }
-    );
-
-    // 探针域名变动即保存
-    useEffect(() => {
-        try { localStorage.setItem(PROBE_HOST_KEY, probeHost.trim()); } catch { /* 忽略 */ }
-    }, [probeHost]);
     const [portMode, setPortMode] = useState<'fixed' | 'random'>('fixed');
     const [selectedPort, setSelectedPort] = useState(443);
     const [coloFilter, setColoFilter] = useState<string[]>(saved.coloFilter);
@@ -97,10 +83,6 @@ export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScanne
     const [threadsError, setThreadsError] = useState<string>('');
     const [latencyLimitError, setLatencyLimitError] = useState<string>('');
     const [lossLimitError, setLossLimitError] = useState<string>('');
-    const [roundsError, setRoundsError] = useState<string>('');
-    const [timeoutError, setTimeoutError] = useState<string>('');
-    const [topNError, setTopNError] = useState<string>('');
-    const [jitterError, setJitterError] = useState<string>('');
 
     // 端口选择框的值：'random' 或端口号字符串
     const portSelectValue = portMode === 'random' ? 'random' : String(selectedPort);
@@ -113,17 +95,11 @@ export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScanne
             threads: parseInt(threads, 10) || DEFAULT_SCAN_PARAMS.threads,
             latencyLimit: parseInt(latencyLimit, 10) || DEFAULT_SCAN_PARAMS.latencyLimit,
             lossLimit: parseInt(lossLimit, 10) || DEFAULT_SCAN_PARAMS.lossLimit,
-            rounds: parseInt(rounds, 10) || DEFAULT_SCAN_PARAMS.rounds,
-            jitterStable: parseInt(jitterStable, 10) || DEFAULT_SCAN_PARAMS.jitterStable,
-            jitterBackup: parseInt(jitterBackup, 10) || DEFAULT_SCAN_PARAMS.jitterBackup,
-            timeoutMs: parseInt(timeoutMs, 10) || DEFAULT_SCAN_PARAMS.timeoutMs,
-            topN: parseInt(topN, 10) || DEFAULT_SCAN_PARAMS.topN,
-            speedUrl: speedUrl.trim() || 'auto',
             scanMode,
             coloFilter,
         };
         try { localStorage.setItem(SCAN_PARAMS_KEY, JSON.stringify(params)); } catch { /* 忽略 */ }
-    }, [count, threads, latencyLimit, lossLimit, rounds, jitterStable, jitterBackup, timeoutMs, topN, speedUrl, scanMode, coloFilter]);
+    }, [count, threads, latencyLimit, lossLimit, scanMode, coloFilter]);
 
     const [ipSource, setIpSource] = useState<SourceKind>('cf');
 
@@ -245,7 +221,7 @@ export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScanne
         return result;
     };
 
-    const validateInputs = (): { countNum: number; threadsNum: number; latencyLimitNum: number; lossLimitNum: number; roundsNum: number; timeoutNum: number; topNNum: number; jitterStableNum: number; jitterBackupNum: number } | null => {
+    const validateInputs = (): { countNum: number; threadsNum: number; latencyLimitNum: number; lossLimitNum: number } | null => {
         let hasError = false;
         const checkInt = (v: string, setErr: (s: string) => void, msg: string) => {
             if (!/^\d+$/.test(v.trim())) { setErr(msg); hasError = true; } else setErr('');
@@ -257,16 +233,6 @@ export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScanne
         checkInt(latencyLimit, setLatencyLimitError, '请输入有效的正整数');
         checkInt(lossLimit, setLossLimitError, '请输入 0-100 的整数');
         if (/^\d+$/.test(lossLimit.trim()) && parseInt(lossLimit.trim(), 10) > 100) { setLossLimitError('请输入 0-100 的整数'); hasError = true; }
-        checkInt(rounds, setRoundsError, '请输入 1-5 的整数');
-        if (/^\d+$/.test(rounds.trim()) && (parseInt(rounds.trim(), 10) < 1 || parseInt(rounds.trim(), 10) > 5)) { setRoundsError('请输入 1-5 的整数'); hasError = true; }
-        checkInt(timeoutMs, setTimeoutError, '请输入有效的正整数');
-        checkInt(topN, setTopNError, '请输入大于等于1的整数');
-        const js = parseInt(jitterStable.trim(), 10);
-        const jb = parseInt(jitterBackup.trim(), 10);
-        if (!/^\d+$/.test(jitterStable.trim()) || !/^\d+$/.test(jitterBackup.trim()) || isNaN(js) || isNaN(jb) || js >= jb) {
-            setJitterError('请输入两个正整数，且优先值小于备用值');
-            hasError = true;
-        } else setJitterError('');
         if (coloFilter.length === 0) {
             showToast('请至少选择一个机房', 'warning');
             hasError = true;
@@ -277,11 +243,6 @@ export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScanne
             threadsNum: parseInt(threads.trim(), 10),
             latencyLimitNum: parseInt(latencyLimit.trim(), 10),
             lossLimitNum: parseInt(lossLimit.trim(), 10),
-            roundsNum: parseInt(rounds.trim(), 10),
-            timeoutNum: parseInt(timeoutMs.trim(), 10),
-            topNNum: parseInt(topN.trim(), 10),
-            jitterStableNum: js,
-            jitterBackupNum: jb,
         };
     };
 
@@ -527,22 +488,19 @@ export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScanne
         if (!agentProbe?.online) throw new Error('本地后端未连接');
         const base = agentProbe.baseUrl;
 
+        // 扫描固定 1 轮粗筛；超时后端按线程数自动算；不传探针域名，
+        // 扫描不做探针筛（美日一起扫时一个节点域名会丢掉另一个节点的 IP）；
+        // 不传输出数量，后端返回全部达标结果。
         await startAgentScan(base, {
             targets,
             threads: val.threadsNum,
-            timeoutMs: val.timeoutNum,
             latencyLimit: val.latencyLimitNum,
             source: ipSource,
-            probeHost: probeHost.trim() || undefined,
-            rounds: val.roundsNum,
+            rounds: 1,
             lossLimit: val.lossLimitNum,
-            jitterStable: val.jitterStableNum,
-            jitterBackup: val.jitterBackupNum,
             scanMode,
             portMode,
             coloFilter,
-            topN: val.topNNum,
-            speedUrl: speedUrl.trim() || 'auto',
         });
 
         let since = 0;
@@ -573,15 +531,13 @@ export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScanne
             await new Promise((r) => setTimeout(r, 400));
         }
 
-        // 后端只回传达标结果，前端按同一口径再过滤一次，按延迟取前 topN 条。
-        // 汇总用不过滤、不截取的全部达标结果（onSummary），否则 topN 会把
-        // 每源可用数算少；onComplete 仍只拿截取后的前 topN 条去展示。
+        // 后端只回传达标结果，前端按同一口径再过滤一次，按延迟排序，
+        // 全部返回，不再截取前 N 条。
         const qualifiedAll = acc
             .filter((r) => isQualified(r, { latencyLimit: val.latencyLimitNum, lossLimit: val.lossLimitNum }));
         onSummary?.(qualifiedAll);
         const qualified = [...qualifiedAll]
-            .sort((a, b) => a.latency - b.latency)
-            .slice(0, val.topNNum);
+            .sort((a, b) => a.latency - b.latency);
         onComplete(qualified);
     };
 
@@ -865,82 +821,7 @@ export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScanne
                         disabled={isScanning || isPreparing}
                     />
                     {lossLimitError && <p className="text-red-500 text-xs mt-1">{lossLimitError}</p>}
-                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">3 次均须达标</p>
-                </div>
-                <div>
-                    <label htmlFor="rounds" className="block text-gray-700 dark:text-gray-300 text-sm font-semibold mb-1">测速轮次:</label>
-                    <input
-                        id="rounds"
-                        type="text"
-                        value={rounds}
-                        onChange={(e) => { setRounds(e.target.value); if (roundsError) setRoundsError(''); }}
-                        className="shadow appearance-none border rounded w-full py-1.5 px-3 text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline disabled:opacity-50"
-                        disabled={isScanning || isPreparing}
-                    />
-                    {roundsError && <p className="text-red-500 text-xs mt-1">{roundsError}</p>}
-                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">每次测 3 次，取最好一次</p>
-                </div>
-                <div>
-                    <label htmlFor="jitter-stable" className="block text-gray-700 dark:text-gray-300 text-sm font-semibold mb-1">抖动优先(ms):</label>
-                    <input
-                        id="jitter-stable"
-                        type="text"
-                        value={jitterStable}
-                        onChange={(e) => { setJitterStable(e.target.value); if (jitterError) setJitterError(''); }}
-                        className="shadow appearance-none border rounded w-full py-1.5 px-3 text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline disabled:opacity-50"
-                        disabled={isScanning || isPreparing}
-                    />
-                </div>
-                <div>
-                    <label htmlFor="jitter-backup" className="block text-gray-700 dark:text-gray-300 text-sm font-semibold mb-1">抖动备用(ms):</label>
-                    <input
-                        id="jitter-backup"
-                        type="text"
-                        value={jitterBackup}
-                        onChange={(e) => { setJitterBackup(e.target.value); if (jitterError) setJitterError(''); }}
-                        className="shadow appearance-none border rounded w-full py-1.5 px-3 text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline disabled:opacity-50"
-                        disabled={isScanning || isPreparing}
-                    />
-                    {jitterError && <p className="text-red-500 text-xs mt-1">{jitterError}</p>}
-                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">≤优先值优先，≤备用值备用，超过降级</p>
-                </div>
-                <div>
-                    <label htmlFor="timeout-ms" className="block text-gray-700 dark:text-gray-300 text-sm font-semibold mb-1">超时(ms):</label>
-                    <input
-                        id="timeout-ms"
-                        type="text"
-                        value={timeoutMs}
-                        onChange={(e) => { setTimeoutMs(e.target.value); if (timeoutError) setTimeoutError(''); }}
-                        className="shadow appearance-none border rounded w-full py-1.5 px-3 text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline disabled:opacity-50"
-                        disabled={isScanning || isPreparing}
-                    />
-                    {timeoutError && <p className="text-red-500 text-xs mt-1">{timeoutError}</p>}
-                </div>
-                <div>
-                    <label htmlFor="top-n" className="block text-gray-700 dark:text-gray-300 text-sm font-semibold mb-1">输出数量:</label>
-                    <input
-                        id="top-n"
-                        type="text"
-                        value={topN}
-                        onChange={(e) => { setTopN(e.target.value); if (topNError) setTopNError(''); }}
-                        className="shadow appearance-none border rounded w-full py-1.5 px-3 text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline disabled:opacity-50"
-                        disabled={isScanning || isPreparing}
-                    />
-                    {topNError && <p className="text-red-500 text-xs mt-1">{topNError}</p>}
-                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">按延迟排序取前 N 条</p>
-                </div>
-                <div>
-                    <label htmlFor="speed-url" className="block text-gray-700 dark:text-gray-300 text-sm font-semibold mb-1">测速地址:</label>
-                    <input
-                        id="speed-url"
-                        type="text"
-                        value={speedUrl}
-                        onChange={(e) => setSpeedUrl(e.target.value)}
-                        placeholder="auto"
-                        className="shadow appearance-none border rounded w-full py-1.5 px-3 text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline disabled:opacity-50"
-                        disabled={isScanning || isPreparing}
-                    />
-                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">auto 为后端自动选择</p>
+                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">扫描只测 1 次，丢包 0% 才达标</p>
                 </div>
                 <div>
                     <label className="block text-gray-700 dark:text-gray-300 text-sm font-semibold mb-1">扫描方式:</label>
@@ -963,20 +844,6 @@ export function ScannerConfig({ cfIps, selectedCidrs, onScanComplete }: IpScanne
                         </button>
                     </div>
                     <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">TCPing 为 TCP 握手延迟，HTTPing 为 TTFB</p>
-                </div>
-                {/* 探针域名单独占一行满宽：之前单占一格，右边空了三格 */}
-                <div className="sm:col-span-2 lg:col-span-4">
-                    <label htmlFor="probe-host" className="block text-gray-700 dark:text-gray-300 text-sm font-semibold mb-1">探针域名:</label>
-                    <input
-                        id="probe-host"
-                        type="text"
-                        value={probeHost}
-                        onChange={(e) => setProbeHost(e.target.value)}
-                        placeholder="如 jpagxr.sidns.xyz，留空则用 speed.cloudflare.com"
-                        className="shadow appearance-none border rounded w-full py-1.5 px-3 text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline disabled:opacity-50"
-                        disabled={isScanning || isPreparing}
-                    />
-                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">填节点域名，后端用它当 SNI 探针，通不了的优选 IP 直接筛掉；留空则用 speed.cloudflare.com</p>
                 </div>
             </div>
 

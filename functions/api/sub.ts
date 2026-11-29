@@ -72,6 +72,37 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 export const onRequestGet: PagesFunction<Env> = async (context) => {
   const { request, env } = context;
   const url = new URL(request.url);
+  // 订阅管理列表：GET /api/sub?list=1，只返回元数据（不含订阅内容），要登录
+  // （中间件只放行带 id 的公开拉取，list 会走 Bearer 鉴权）
+  if (url.searchParams.get('list') === '1') {
+    try {
+      if (!env.IP_KV) {
+        throw new Error('KV 存储未绑定，请检查 Cloudflare Pages 设置 (变量名应为 IP_KV)');
+      }
+      const listed = await env.IP_KV.list({ prefix: 'sub:', limit: 100 });
+      const items: Array<{ id: string; format: SubFormat; createdAt: number; size: number }> = [];
+      for (const key of listed.keys) {
+        const id = key.name.slice('sub:'.length);
+        const raw = await env.IP_KV.get(key.name);
+        if (!raw) continue;
+        try {
+          const data = JSON.parse(raw) as { format: SubFormat; content: string; createdAt: number };
+          items.push({ id, format: data.format, createdAt: data.createdAt || 0, size: data.content?.length || 0 });
+        } catch {
+          // 坏数据跳过
+        }
+      }
+      items.sort((a, b) => b.createdAt - a.createdAt);
+      return new Response(JSON.stringify({ ok: true, items }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    } catch (err) {
+      return new Response(JSON.stringify({ message: (err as Error).message }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+  }
   const id = url.searchParams.get('id');
   if (!id || !/^[a-z0-9]{6,24}$/.test(id)) {
     return new Response('订阅不存在', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
@@ -90,6 +121,33 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
         // 链接里的内容是生成时的快照，不会变，客户端可以缓存
         'Cache-Control': 'public, max-age=3600',
       },
+    });
+  } catch (err) {
+    return new Response(JSON.stringify({ message: (err as Error).message }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+};
+
+/** 删除订阅：DELETE /api/sub?id=xxx，要登录；删掉 KV 里的 key，链接就失效。 */
+export const onRequestDelete: PagesFunction<Env> = async (context) => {
+  const { request, env } = context;
+  const url = new URL(request.url);
+  const id = url.searchParams.get('id');
+  if (!id || !/^[a-z0-9]{6,24}$/.test(id)) {
+    return new Response(JSON.stringify({ message: '订阅不存在' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  try {
+    if (!env.IP_KV) {
+      throw new Error('KV 存储未绑定，请检查 Cloudflare Pages 设置 (变量名应为 IP_KV)');
+    }
+    await env.IP_KV.delete(`sub:${id}`);
+    return new Response(JSON.stringify({ ok: true, id }), {
+      headers: { 'Content-Type': 'application/json' },
     });
   } catch (err) {
     return new Response(JSON.stringify({ message: (err as Error).message }), {

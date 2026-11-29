@@ -17,7 +17,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     // 公共接口：订阅拉取不需要鉴权——客户端（V2RayN / 小火箭 / Clash）
     // 没有本站的登录 token，GET /api/sub?id=xxx 必须能直接拉到内容；
     // 生成链接的 POST 仍要鉴权（下面继续检查）。
-    if (url.pathname === '/api/sub' && request.method === 'GET') {
+    // 订阅管理列表 GET /api/sub?list=1 不放行，要鉴权（没有 id 参数就不放行）。
+    if (url.pathname === '/api/sub' && request.method === 'GET' && url.searchParams.has('id')) {
         return await next();
     }
 

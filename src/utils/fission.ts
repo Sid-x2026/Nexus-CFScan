@@ -212,7 +212,10 @@ export function parseCustomAddrs(text: string): CustomAddrResult {
     const seen = new Set<string>();
     let truncated = false;
     for (const raw of (text || '').split('\n')) {
-        const line = raw.trim();
+        // 复制过来的 TXT 导出格式常带 # 注释（如 1.2.3.4:443#地区|场景|124ms|…），
+        // 只取 # 前面的 IP/域名部分，注释直接丢掉
+        const hashIdx = raw.indexOf('#');
+        const line = (hashIdx >= 0 ? raw.slice(0, hashIdx) : raw).trim();
         if (!line) continue;
         if (!CUSTOM_ADDR_RE.test(line) || line.length > 253) {
             invalid.push(line);
