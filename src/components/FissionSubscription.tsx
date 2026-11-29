@@ -291,17 +291,10 @@ export function FissionSubscription() {
         return [
             {
                 key: 'v2ray',
-                label: 'V2Ray',
-                desc: '通用订阅 · V2RayN 等',
+                label: 'V2Ray / Shadowrocket',
+                desc: '通用订阅 · V2RayN / iOS 小火箭共用一条',
                 content: subOutputs.v2ray,
                 file: 'nexus-fission-v2ray.txt',
-            },
-            {
-                key: 'shadowrocket',
-                label: 'Shadowrocket',
-                desc: 'iOS 小火箭 · 与 V2Ray 订阅同内容',
-                content: subOutputs.v2ray,
-                file: 'nexus-fission-shadowrocket.txt',
             },
             {
                 key: 'clash',

@@ -189,7 +189,7 @@ export function SubLinkManager() {
                 </div>
             )}
             <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">
-                每点一次「生成链接」就存一个文件，删一个链接就是删那一个文件；V2Ray、Shadowrocket、Clash、sing-box 各存各的，四个都要删就各删一次。删掉后这个链接就拉不到了，客户端里已导入的订阅不会自动消失，要在客户端里自己删。
+                每点一次「生成链接」就存一个文件，删一个链接就是删那一个文件；V2Ray / Shadowrocket 共用一条，Clash、sing-box 各存各的。删掉后这个链接就拉不到了，客户端里已导入的订阅不会自动消失，要在客户端里自己删。
             </p>
             {qrTarget && (
                 <div
