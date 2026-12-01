@@ -386,18 +386,18 @@ export function SavedIpList() {
             return probeOk && latencyOk;
         };
         try {
-            let idx = 0;
-            const worker = async () => {
-                while (idx < targets.length && !busy.value && !cancelRef.current) {
-                    const item = targets[idx++];
-                    const ok = await runProbeLatencyOne(item);
-                    if (!ok) {
-                        busy.value = true;
-                        break;
-                    }
+            // 每 8 个一批，并发 8，批与批之间隔 2 秒：握手不那么密，不容易触发边缘限流
+            for (let start = 0; start < targets.length && !busy.value && !cancelRef.current; start += 8) {
+                const chunk = targets.slice(start, start + 8);
+                const results = await Promise.all(chunk.map(item => runProbeLatencyOne(item)));
+                if (results.some(ok => !ok)) {
+                    busy.value = true;
+                    break;
                 }
-            };
-            await Promise.all(Array.from({ length: Math.min(16, targets.length) }, () => worker()));
+                if (start + 8 < targets.length && !busy.value && !cancelRef.current) {
+                    await sleep(2000);
+                }
+            }
         } finally {
             setBatchKind(null);
             setBatchPass(0);
@@ -497,18 +497,18 @@ export function SavedIpList() {
             // 不是一个 IP 连着测 3 次，是所有 IP 跑完一轮、再从头跑下一轮
             for (let pass = 0; pass < rounds && !busy.value && !cancelRef.current; pass++) {
                 setBatchPass(pass + 1);
-                let idx = 0;
-                const worker = async () => {
-                    while (idx < targets.length && !busy.value && !cancelRef.current) {
-                        const item = targets[idx++];
-                        const ok = await runLatencyOne(item);
-                        if (!ok) {
-                            busy.value = true;
-                            break;
-                        }
+                // 每 8 个一批，并发 8，批与批之间隔 2 秒
+                for (let start = 0; start < targets.length && !busy.value && !cancelRef.current; start += 8) {
+                    const chunk = targets.slice(start, start + 8);
+                    const results = await Promise.all(chunk.map(item => runLatencyOne(item)));
+                    if (results.some(ok => !ok)) {
+                        busy.value = true;
+                        break;
                     }
-                };
-                await Promise.all(Array.from({ length: Math.min(16, targets.length) }, () => worker()));
+                    if (start + 8 < targets.length && !busy.value && !cancelRef.current) {
+                        await sleep(2000);
+                    }
+                }
             }
         } finally {
             setBatchKind(null);
