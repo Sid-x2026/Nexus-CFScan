@@ -26,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -36,7 +37,7 @@ import (
 )
 
 const (
-	version     = "0.1.0"
+	version     = "0.2.0" // 0.2.0 起带 POST /probe、/speed、/latency；旧版没有这三个接口
 	serviceName = "nexus-cfscan-agent"
 	basePort    = 13335
 	maxPortTry  = 10
@@ -72,8 +73,6 @@ type ScanPayload struct {
 	ProbeHost    string   `json:"probeHost,omitempty"`
 	Rounds       int      `json:"rounds"`
 	LossLimit    float64  `json:"lossLimit"`
-	JitterStable int      `json:"jitterStable"`
-	JitterBackup int      `json:"jitterBackup"`
 	ScanMode     string   `json:"scanMode"`
 	PortMode     string   `json:"portMode"`
 	ColoFilter   []string `json:"coloFilter"`
@@ -361,27 +360,21 @@ func probeConnectivity(ip string, port int, timeout time.Duration, probeHost str
 	return colo, loc, true
 }
 
-// measureTarget runs `rounds` measurements for one target and returns a
-// qualified AgentResult, or nil if the target does not qualify.
-func measureTarget(ctx context.Context, t Target, p ScanPayload) *AgentResult {
-	timeout := time.Duration(p.TimeoutMs) * time.Millisecond
-	rounds := p.Rounds
-	if rounds < 1 {
-		rounds = 1
-	}
-	var latencies []int
-	var tcpBest = -1
-	var tlsBest = -1
-	failures := 0
+// measureRounds runs `rounds` tcping/httping rounds for one target and
+// returns the successful latencies, failure count, and best TCP/TLS ms.
+// It does no qualification — callers decide what counts as a pass.
+func measureRounds(ctx context.Context, t Target, mode string, rounds int, timeout time.Duration) (latencies []int, failures int, tcpBest, tlsBest int) {
+	tcpBest = -1
+	tlsBest = -1
 	for i := 0; i < rounds; i++ {
 		select {
 		case <-ctx.Done():
-			return nil
+			return latencies, failures, tcpBest, tlsBest
 		default:
 		}
 		var lat, tcp, tlsv int
 		var err error
-		if p.ScanMode == "httping" {
+		if mode == "httping" {
 			lat, tcp, tlsv, err = httpingRound(t.IP, t.Port, t.Host, timeout)
 		} else {
 			lat, err = tcpingRound(t.IP, t.Port, timeout)
@@ -398,6 +391,21 @@ func measureTarget(ctx context.Context, t Target, p ScanPayload) *AgentResult {
 		if tlsv >= 0 && (tlsBest < 0 || tlsv < tlsBest) {
 			tlsBest = tlsv
 		}
+	}
+	return latencies, failures, tcpBest, tlsBest
+}
+
+// measureTarget runs `rounds` measurements for one target and returns a
+// qualified AgentResult, or nil if the target does not qualify.
+func measureTarget(ctx context.Context, t Target, p ScanPayload) *AgentResult {
+	timeout := time.Duration(p.TimeoutMs) * time.Millisecond
+	rounds := p.Rounds
+	if rounds < 1 {
+		rounds = 1
+	}
+	latencies, failures, tcpBest, tlsBest := measureRounds(ctx, t, p.ScanMode, rounds, timeout)
+	if ctx.Err() != nil {
+		return nil
 	}
 	if len(latencies) == 0 {
 		return nil
@@ -604,9 +612,96 @@ func handleProbe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+type latencyReq struct {
+	Host      string `json:"host"`
+	IP        string `json:"ip"`
+	Port      int    `json:"port"`
+	ScanMode  string `json:"scanMode"`
+	Rounds    int    `json:"rounds"`
+	TimeoutMs int    `json:"timeoutMs"`
+}
+
+type latencyResp struct {
+	OK        bool    `json:"ok"`
+	Latency   int     `json:"latency,omitempty"`
+	Latencies []int   `json:"latencies,omitempty"`
+	// 丢包/抖动去掉 omitempty：0% / 0ms 是有效值，必须发出来；
+	// 否则前端收不到字段，会用空值把原来存的丢包/抖动盖掉、显示成 -。
+	LossPct   float64 `json:"lossPct"`
+	JitterMs  int     `json:"jitterMs"`
+	Error     string  `json:"error,omitempty"`
+}
+
+// handleLatency: POST /latency — re-measure one saved IP:port's true latency.
+// Runs the same tcping/httping rounds as a scan (default 3) and returns the
+// best latency plus loss/jitter, with no pass/fail filter: the caller wants
+// the real number, even if it is above the scan limit.
+func handleLatency(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		return
+	}
+	if scanRunning() {
+		writeJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "scan running"})
+		return
+	}
+	var req latencyReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid JSON: " + err.Error()})
+		return
+	}
+	if req.IP == "" || req.Port <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "ip and port are required"})
+		return
+	}
+	rounds := req.Rounds
+	if rounds < 1 {
+		rounds = 3
+	}
+	if rounds > 5 {
+		rounds = 5
+	}
+	timeout := time.Duration(req.TimeoutMs) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	mode := req.ScanMode
+	if mode != "httping" {
+		mode = "tcping"
+	}
+	t := Target{Host: req.Host, IP: req.IP, Port: req.Port}
+	latencies, failures, _, _ := measureRounds(r.Context(), t, mode, rounds, timeout)
+	if len(latencies) == 0 {
+		writeJSON(w, http.StatusOK, latencyResp{OK: false, Error: "测延迟失败：全部轮次不通"})
+		return
+	}
+	best := latencies[0]
+	worst := latencies[0]
+	for _, v := range latencies[1:] {
+		if v < best {
+			best = v
+		}
+		if v > worst {
+			worst = v
+		}
+	}
+	lossPct := float64(failures) / float64(rounds) * 100
+	jitter := 0
+	if len(latencies) >= 2 {
+		jitter = worst - best
+	}
+	writeJSON(w, http.StatusOK, latencyResp{OK: true, Latency: best, Latencies: latencies, LossPct: lossPct, JitterMs: jitter})
+}
+
 // handleSpeed: POST /speed — single IP/port download speed test.
-// Downloads via ip:port with SNI = probeHost (or speed.cloudflare.com),
-// capped at ~10 MB or ~8 s, whichever comes first.
+// Downloads via ip:port with SNI = the speed URL's own host
+// (speed.cloudflare.com). 窗口测速（参考 CFData-WEB runWindowedSpeedTest）：
+// 不再下固定 5MB——慢速/被限速的边缘下不完就报 context deadline exceeded，
+// 改为 6 秒窗口内能下多少算多少，按字节数/时间算速度。慢速报低速，
+// 只有 6 秒内 0 字节才算失败。整体须小于前端 /speed 的 15 s 超时，后端先回。
+// NOTE: never use probeHost as SNI here — the speed file lives on
+// speed.cloudflare.com, and a node domain as SNI routes the request to
+// the node (or fails the handshake), so every test fails.
 func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
@@ -627,18 +722,21 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	}
 	speedURL := strings.TrimSpace(req.SpeedURL)
 	if speedURL == "" || speedURL == "auto" {
-		speedURL = "https://speed.cloudflare.com/__down?bytes=10000000"
+		speedURL = "https://speed.cloudflare.com/__down?bytes=5000000"
 	}
-	// Total budget: ~8 s max (or the caller's timeout if smaller).
-	total := 8 * time.Second
-	if req.TimeoutMs > 0 && time.Duration(req.TimeoutMs)*time.Millisecond < total {
-		total = time.Duration(req.TimeoutMs) * time.Millisecond
-	}
+	// 窗口测速不用固定总时长：建连用 dialTimeout，读数用 6 秒窗口，
+	// 整体由下面 client.Timeout（14 s）兜底，须小于前端 /speed 的 15 s 超时。
 	dialTimeout := 5 * time.Second
 	if req.TimeoutMs > 0 && time.Duration(req.TimeoutMs)*time.Millisecond < dialTimeout {
 		dialTimeout = time.Duration(req.TimeoutMs) * time.Millisecond
 	}
-	sni := probeSNI(req.ProbeHost)
+	// SNI 必须用测速地址自己的域名：文件在 speed.cloudflare.com 上，
+	// 拿探针域名（节点域名）当 SNI 会把请求指到节点那边去，文件不存在，全都失败。
+	speedHost := "speed.cloudflare.com"
+	if u, err := url.Parse(speedURL); err == nil && u.Hostname() != "" {
+		speedHost = u.Hostname()
+	}
+	sni := speedHost
 	useTLS := strings.HasPrefix(strings.ToLower(speedURL), "https://")
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	transport := &http.Transport{
@@ -650,15 +748,16 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	if useTLS {
 		transport.TLSClientConfig = &tls.Config{ServerName: sni, InsecureSkipVerify: true} //nolint:gosec // IP dial: cert cannot match; SNI is what matters
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), total)
-	defer cancel()
-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, speedURL, nil)
+	// 整体兜底 14 s（须小于前端 /speed 的 15 s 超时）；读数窗口固定 6 秒。
+	client := &http.Client{Transport: transport, Timeout: 14 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, speedURL, nil)
 	if err != nil {
 		writeJSON(w, http.StatusOK, speedResp{OK: false, Error: "测速地址无效：" + err.Error()})
 		return
 	}
 	httpReq.Host = sni
+	httpReq.Header.Set("User-Agent", "Mozilla/5.0")
+	httpReq.Header.Set("Accept-Encoding", "identity")
 	start := time.Now()
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -667,15 +766,65 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusTooManyRequests {
+			writeJSON(w, http.StatusOK, speedResp{OK: false, ElapsedMs: ms(time.Since(start)), Error: "测速限流"})
+			return
+		}
 		writeJSON(w, http.StatusOK, speedResp{OK: false, ElapsedMs: ms(time.Since(start)), Error: fmt.Sprintf("HTTP %d", resp.StatusCode)})
 		return
 	}
-	// Cap at 10 MB; the context deadline caps the time at ~8 s.
-	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 10*1024*1024))
-	elapsed := time.Since(start)
-	elapsedMs := ms(elapsed)
-	if n <= 0 {
+	// 6 秒窗口读数（参考 CFData-WEB runWindowedSpeedTest）：独立 goroutine 读 chunk，
+	// 主循环在“6 秒到 / 读完 / 出错”时结束。读到的字节数除以实际耗时就是速度；
+	// 慢速只会报低速，不会超时报错；只有 0 字节才算失败。
+	buf := make([]byte, 32*1024)
+	var totalBytes int64
+	timeout := time.After(6 * time.Second)
+	measuredStart := time.Now()
+	type readChunk struct {
+		n   int
+		err error
+	}
+	chunks := make(chan readChunk, 16)
+	readerDone := make(chan struct{})
+	readerCtx, readerCancel := context.WithCancel(context.Background())
+	defer readerCancel()
+	go func() {
+		defer close(readerDone)
+		for {
+			n, err := resp.Body.Read(buf)
+			select {
+			case chunks <- readChunk{n: n, err: err}:
+			case <-readerCtx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	done := false
+loop:
+	for !done {
+		select {
+		case <-timeout:
+			done = true
+		case chunk := <-chunks:
+			if chunk.n > 0 {
+				totalBytes += int64(chunk.n)
+			}
+			if chunk.err != nil {
+				done = true
+				break loop
+			}
+		}
+	}
+	readerCancel()
+	resp.Body.Close()
+	<-readerDone
+	elapsed := time.Since(measuredStart)
+	elapsedMs := ms(time.Since(start))
+	if totalBytes <= 0 {
 		writeJSON(w, http.StatusOK, speedResp{OK: false, ElapsedMs: elapsedMs, Error: "未下载到数据"})
 		return
 	}
@@ -683,9 +832,11 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	if secs <= 0 {
 		secs = 0.001
 	}
-	mbps := float64(n) * 8 / secs / 1e6
-	mbps = float64(int(mbps*100)) / 100
-	writeJSON(w, http.StatusOK, speedResp{OK: true, SpeedMbps: mbps, Bytes: n, ElapsedMs: elapsedMs})
+	// 下载速度按 MB/s 算：字节数 ÷ 秒数 ÷ 1e6。字段名 speedMbps 是旧名字，
+	// 实际值现在是 MB/s，前端按 MB/s 显示就对了。旧的已保存速度还是 Mbps 的数，重测一次就正过来。
+	mBps := float64(totalBytes) / secs / 1e6
+	mBps = float64(int(mBps*100)) / 100
+	writeJSON(w, http.StatusOK, speedResp{OK: true, SpeedMbps: mBps, Bytes: totalBytes, ElapsedMs: elapsedMs})
 }
 
 // ---------------------------------------------------------------------------
@@ -746,11 +897,20 @@ func handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Defaults (same as the frontend's DEFAULT_SCAN_PARAMS).
+	// 扫描固定 1 轮粗筛；超时不再由前端传，后端按线程数自动算：
+	// 超时 = 1500 + 线程数×50，最低 2000，封顶 5000；
+	// TopN 不传（0）= 返回全部达标结果，不截取。
 	if p.Threads < 1 {
-		p.Threads = 8
+		p.Threads = 32
 	}
 	if p.TimeoutMs <= 0 {
-		p.TimeoutMs = 5000
+		p.TimeoutMs = 1500 + p.Threads*50
+		if p.TimeoutMs < 2000 {
+			p.TimeoutMs = 2000
+		}
+		if p.TimeoutMs > 5000 {
+			p.TimeoutMs = 5000
+		}
 	}
 	if p.LatencyLimit <= 0 {
 		p.LatencyLimit = 180
@@ -759,22 +919,13 @@ func handleScan(w http.ResponseWriter, r *http.Request) {
 		p.LossLimit = 10
 	}
 	if p.Rounds < 1 {
-		p.Rounds = 3
-	}
-	if p.JitterStable <= 0 {
-		p.JitterStable = 50
-	}
-	if p.JitterBackup <= 0 {
-		p.JitterBackup = 100
+		p.Rounds = 1
 	}
 	if p.ScanMode != "httping" {
 		p.ScanMode = "tcping"
 	}
 	if p.ColoFilter == nil {
 		p.ColoFilter = append([]string(nil), defaultColoFilter...)
-	}
-	if p.TopN <= 0 {
-		p.TopN = 20
 	}
 	p.ProbeHost = strings.TrimSpace(p.ProbeHost)
 	// NOTE: portMode is accepted but not acted on — the frontend already
@@ -879,11 +1030,12 @@ func main() {
 	mux.HandleFunc("/stop", cors(handleStop))
 	mux.HandleFunc("/probe", cors(handleProbe))
 	mux.HandleFunc("/speed", cors(handleSpeed))
+	mux.HandleFunc("/latency", cors(handleLatency))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "not found"})
 	})
 	log.Printf("nexus-cfscan-agent %s listening on http://127.0.0.1:%d", version, port)
-	log.Printf("endpoints: GET /status, POST /scan, GET /progress?since=N, POST /stop, POST /probe, POST /speed")
+	log.Printf("endpoints: GET /status, POST /scan, GET /progress?since=N, POST /stop, POST /probe, POST /speed, POST /latency")
 	if err := http.Serve(ln, mux); err != nil {
 		log.Fatal(err)
 	}
