@@ -9,7 +9,7 @@ import {
     type FissionAddr, type FissionResult,
 } from '../utils/fission';
 import QRCode from 'qrcode';
-import { Split, Copy, Download, Zap, QrCode, X, Link2 } from 'lucide-react';
+import { Split, Copy, Download, Zap, QrCode, X, Link2, RotateCw } from 'lucide-react';
 
 const NATIVE_KEY = 'CF_FISSION_NATIVE';
 /** 原节点本地自定义保存：一份名字对应一份原节点内容，存在浏览器本地 */
@@ -110,6 +110,14 @@ export function FissionSubscription() {
         } finally {
             setLoading(false);
         }
+    };
+
+    /** 重新读本地保存的原节点：别的页面/标签页刚保存了一份，这里点刷新就能取到 */
+    const reloadSavedNatives = () => {
+        try {
+            const raw = localStorage.getItem(NATIVE_SAVED_KEY);
+            setSavedNatives(raw ? (JSON.parse(raw) as Record<string, string>) : {});
+        } catch { /* 忽略 */ }
     };
 
     /** 重新拉场景列表：上面保存/删场景后不用手动刷新页面，这里也会跟着更新 */
@@ -431,6 +439,15 @@ export function FissionSubscription() {
                                 <option key={name} value={name}>{name}</option>
                             ))}
                         </select>
+                        <button
+                            type="button"
+                            onClick={() => void reloadScenes()}
+                            title="重新拉场景列表，上面刚保存的新 IP 库不用刷新页面也有"
+                            className="px-3 py-1 text-xs font-medium text-blue-800 bg-blue-100 rounded-full hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800 transition-colors"
+                        >
+                            <RotateCw className="w-3.5 h-3.5 mr-1 inline-block" />
+                            刷新
+                        </button>
                         <span className="text-sm text-gray-500 dark:text-gray-400">已勾选 {selectedAddrs.length} 个</span>
                         <span className="flex items-center gap-1 text-xs font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap" title="只留延迟不超过该值的 IP">
                             延迟 ≤
@@ -565,6 +582,15 @@ export function FissionSubscription() {
                         <option key={name} value={name}>{name}</option>
                     ))}
                 </select>
+                <button
+                    type="button"
+                    onClick={reloadSavedNatives}
+                    title="重新读本地保存的原节点，别的页面刚保存的一份点刷新就能取到"
+                    className="px-3 py-1 text-xs font-medium text-blue-800 bg-blue-100 rounded-full hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800 transition-colors"
+                >
+                    <RotateCw className="w-3.5 h-3.5 mr-1 inline-block" />
+                    刷新
+                </button>
                 {selectedSavedName && (
                     <button
                         type="button"
