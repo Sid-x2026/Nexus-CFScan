@@ -332,56 +332,58 @@ export function SavedIpList() {
             return next;
         });
         const busy = { value: false };
-        // 一轮里每 IP 探针和延迟一起测：先探针，再延迟，两个数据一次出
+        // 一轮里每 IP 探针和延迟一起测：两者并行，谁先完谁先显示，互不等
         const runProbeLatencyOne = async (item: FlatIpItem): Promise<boolean> => {
             const key = itemKey(item);
             setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: 'probe' } }));
-            try {
-                const probeRes = await probeSingle(base, {
-                    host: item.ip,
-                    ip: item.resolvedIp || item.ip,
-                    port: item.port,
-                    probeHost: readProbeHost(),
-                    speedUrl: 'auto',
-                    timeoutMs,
-                });
-                setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined, probe: probeRes } }));
-            } catch (e) {
-                if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
-                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
-                    return false;
+            const probeTask = (async (): Promise<boolean> => {
+                try {
+                    const probeRes = await probeSingle(base, {
+                        host: item.ip,
+                        ip: item.resolvedIp || item.ip,
+                        port: item.port,
+                        probeHost: readProbeHost(),
+                        speedUrl: 'auto',
+                        timeoutMs,
+                    });
+                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], probe: probeRes } }));
+                    return true;
+                } catch (e) {
+                    if (e instanceof Error && e.message === AGENT_BUSY_ERROR) return false;
+                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], probe: { ok: false, error: e instanceof Error ? e.message : '未知错误' } } }));
+                    return true;
                 }
-                setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined, probe: { ok: false, error: e instanceof Error ? e.message : '未知错误' } } }));
-            }
-            setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: 'latency' } }));
-            try {
-                const res = await latencySingle(base, {
-                    host: item.ip,
-                    ip: item.resolvedIp || item.ip,
-                    port: item.port,
-                    probeHost: readProbeHost(),
-                    speedUrl: 'auto',
-                    timeoutMs,
-                    scanMode,
-                    rounds: 1,
-                });
-                if (res.ok && res.latency !== undefined) {
-                    const latency = res.latency;
-                    acc[key].latencies.push(latency);
-                    setItems(prev => prev.map(it => itemKey(it) === key ? { ...it, latency } : it));
-                } else {
-                    acc[key].lastError = res.error || '测延迟失败';
+            })();
+            const latencyTask = (async (): Promise<boolean> => {
+                try {
+                    const res = await latencySingle(base, {
+                        host: item.ip,
+                        ip: item.resolvedIp || item.ip,
+                        port: item.port,
+                        probeHost: readProbeHost(),
+                        speedUrl: 'auto',
+                        timeoutMs,
+                        scanMode,
+                        rounds: 1,
+                    });
+                    if (res.ok && res.latency !== undefined) {
+                        const latency = res.latency;
+                        acc[key].latencies.push(latency);
+                        setItems(prev => prev.map(it => itemKey(it) === key ? { ...it, latency } : it));
+                    } else {
+                        acc[key].lastError = res.error || '测延迟失败';
+                    }
+                    return true;
+                } catch (e) {
+                    if (e instanceof Error && e.message === AGENT_BUSY_ERROR) return false;
+                    acc[key].lastError = e instanceof Error ? e.message : '未知错误';
+                    return true;
                 }
-            } catch (e) {
-                if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
-                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
-                    return false;
-                }
-                acc[key].lastError = e instanceof Error ? e.message : '未知错误';
-            }
+            })();
+            const [probeOk, latencyOk] = await Promise.all([probeTask, latencyTask]);
             setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
             setBatchDone(d => d + 1);
-            return true;
+            return probeOk && latencyOk;
         };
         try {
             let idx = 0;
