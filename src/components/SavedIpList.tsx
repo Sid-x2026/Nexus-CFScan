@@ -104,7 +104,7 @@ export function SavedIpList() {
     }
     const [rowTests, setRowTests] = useState<Record<string, RowTest>>({});
     /** 正在跑的批量测试：种类 + 进度（已完成 / 总数） */
-    const [batchKind, setBatchKind] = useState<'probeLatency' | 'speed' | 'jitter' | null>(null);
+    const [batchKind, setBatchKind] = useState<'probe' | 'latency' | 'speed' | 'jitter' | null>(null);
     const [batchDone, setBatchDone] = useState(0);
     const [batchTotal, setBatchTotal] = useState(0);
     /** 测延迟当前是第几遍 / 共几遍（3 遍拉开时间测，抖动才准）；探针/测速不用 */
@@ -238,7 +238,7 @@ export function SavedIpList() {
 
     /**
      * 测其中一行（不触发整轮扫描；探针/测速只显示结果不改数据。
-     * 批量探针测延迟走 runProbeLatencyBatch（一轮）、测抖动走 runJitterBatch（3 遍），
+     * 批量测探针走 runProbeBatch（只探针 1 轮）、测延迟走 runLatencyBatch（单轮）、测抖动走 runJitterBatch（3 遍），
      * 这里 latency 分支只作保留，成功后仍把新延迟攒起来供 persistLatencyUpdates 写回）。
      * 返回 false 表示后端正忙（409），调用方应停止整批；其它单条失败
      * 只记为不通 / 测速失败 / 测延迟失败，不中断整批。
@@ -314,92 +314,134 @@ export function SavedIpList() {
      * 探针测延迟（一轮）：整批 IP 各跑一遍，每 IP 探针和延迟一起测，
      * 一轮跑完两个数据都有了；丢包和抖动不动（那是测抖动的活，写回时保留旧值）。
      */
-    const runProbeLatencyBatch = async (targets: FlatIpItem[], base: string) => {
-        const { timeoutMs, scanMode } = readLatencyParams();
-        const acc: Record<string, { latencies: number[]; lastError?: string }> = {};
-        for (const item of targets) acc[itemKey(item)] = { latencies: [] };
-        latencyUpdates.current = {};
-        speedUpdates.current = {};
-        setBatchKind('probeLatency');
+    /** 测探针（只探针 1 轮）：整批 IP 各探一次，探完即显示；不测延迟 */
+    const runProbeBatch = async (targets: FlatIpItem[], base: string) => {
+        const { timeoutMs } = readLatencyParams();
+        setBatchKind('probe');
         setBatchDone(0);
         setBatchTotal(targets.length);
         setBatchPass(0);
         setBatchRounds(0);
         cancelRef.current = false;
         setCancelling(false);
-        // 只清探针和延迟：抖动和丢包是测抖动的活，不动
-        const targetKeysLatency = new Set(targets.map((it) => itemKey(it)));
-        setItems((prev) => prev.map((it) => targetKeysLatency.has(itemKey(it)) ? { ...it, latency: 0, latencies: [] } : it));
+        const targetKeys = new Set(targets.map((it) => itemKey(it)));
         setRowTests((prev) => {
             const next = { ...prev };
-            for (const k of targetKeysLatency) if (next[k]) next[k] = { ...next[k], probe: undefined, latency: undefined };
+            for (const k of targetKeys) if (next[k]) next[k] = { ...next[k], probe: undefined };
             return next;
         });
         const busy = { value: false };
-        // 一轮里每 IP 探针和延迟一起测：两者并行，谁先完谁先显示，互不等
-        const runProbeLatencyOne = async (item: FlatIpItem): Promise<boolean> => {
+        let okCount = 0;
+        const runProbeOne = async (item: FlatIpItem): Promise<boolean> => {
             const key = itemKey(item);
             setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: 'probe' } }));
-            const probeTask = (async (): Promise<boolean> => {
-                try {
-                    const probeRes = await probeSingle(base, {
-                        host: item.ip,
-                        ip: item.resolvedIp || item.ip,
-                        port: item.port,
-                        probeHost: readProbeHost(),
-                        speedUrl: 'auto',
-                        timeoutMs,
-                    });
-                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], probe: probeRes } }));
-                    return true;
-                } catch (e) {
-                    if (e instanceof Error && e.message === AGENT_BUSY_ERROR) return false;
-                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], probe: { ok: false, error: e instanceof Error ? e.message : '未知错误' } } }));
-                    return true;
+            try {
+                const probeRes = await probeSingle(base, {
+                    host: item.ip,
+                    ip: item.resolvedIp || item.ip,
+                    port: item.port,
+                    probeHost: readProbeHost(),
+                    speedUrl: 'auto',
+                    timeoutMs,
+                });
+                if (probeRes.ok) okCount++;
+                setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined, probe: probeRes } }));
+            } catch (e) {
+                if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
+                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
+                    return false;
                 }
-            })();
-            const latencyTask = (async (): Promise<boolean> => {
-                try {
-                    const res = await latencySingle(base, {
-                        host: item.ip,
-                        ip: item.resolvedIp || item.ip,
-                        port: item.port,
-                        probeHost: readProbeHost(),
-                        speedUrl: 'auto',
-                        timeoutMs,
-                        scanMode,
-                        rounds: 1,
-                    });
-                    if (res.ok && res.latency !== undefined) {
-                        const latency = res.latency;
-                        acc[key].latencies.push(latency);
-                        setItems(prev => prev.map(it => itemKey(it) === key ? { ...it, latency } : it));
-                    } else {
-                        acc[key].lastError = res.error || '测延迟失败';
-                    }
-                    return true;
-                } catch (e) {
-                    if (e instanceof Error && e.message === AGENT_BUSY_ERROR) return false;
-                    acc[key].lastError = e instanceof Error ? e.message : '未知错误';
-                    return true;
-                }
-            })();
-            const [probeOk, latencyOk] = await Promise.all([probeTask, latencyTask]);
-            setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
+                setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined, probe: { ok: false, error: e instanceof Error ? e.message : '未知错误' } } }));
+            }
             setBatchDone(d => d + 1);
-            return probeOk && latencyOk;
+            return true;
         };
         try {
-            // 每 8 个一批，并发 8，批与批之间隔 2 秒：握手不那么密，不容易触发边缘限流
-            for (let start = 0; start < targets.length && !busy.value && !cancelRef.current; start += 8) {
-                const chunk = targets.slice(start, start + 8);
-                const results = await Promise.all(chunk.map(item => runProbeLatencyOne(item)));
-                if (results.some(ok => !ok)) {
+            // 一个一个测，不并发，每 IP 之间隔 0.5 秒：握手不扎堆，不容易触发边缘限流
+            for (let i = 0; i < targets.length && !busy.value && !cancelRef.current; i++) {
+                const ok = await runProbeOne(targets[i]);
+                if (!ok) {
                     busy.value = true;
                     break;
                 }
-                if (start + 8 < targets.length && !busy.value && !cancelRef.current) {
-                    await sleep(2000);
+                if (i + 1 < targets.length && !busy.value && !cancelRef.current) {
+                    await sleep(500);
+                }
+            }
+        } finally {
+            setBatchKind(null);
+            setBatchPass(0);
+            setBatchRounds(0);
+            setCancelling(false);
+        }
+        if (busy.value) {
+            showToast('请等扫描结束再测', 'warning');
+            return;
+        }
+        const cancelled = cancelRef.current;
+        showToast(cancelled ? `已取消：共 ${targets.length} 个，已探完 ${okCount} 个通` : `探针完成：共 ${targets.length} 个，通 ${okCount} 个`, okCount > 0 ? 'success' : 'warning');
+    };
+
+    /** 测延迟（单轮，只更新延迟列，丢包/抖动不动）：整批 IP 各测 1 次 */
+    const runLatencyBatch = async (targets: FlatIpItem[], base: string) => {
+        const { timeoutMs, scanMode } = readLatencyParams();
+        const acc: Record<string, { latencies: number[]; lastError?: string }> = {};
+        for (const item of targets) acc[itemKey(item)] = { latencies: [] };
+        latencyUpdates.current = {};
+        speedUpdates.current = {};
+        setBatchKind('latency');
+        setBatchDone(0);
+        setBatchTotal(targets.length);
+        setBatchPass(0);
+        setBatchRounds(0);
+        cancelRef.current = false;
+        setCancelling(false);
+        // 只清延迟：探针、抖动和丢包不动
+        const targetKeysLatency = new Set(targets.map((it) => itemKey(it)));
+        setItems((prev) => prev.map((it) => targetKeysLatency.has(itemKey(it)) ? { ...it, latency: 0, latencies: [] } : it));
+        const busy = { value: false };
+        const runLatencyOne = async (item: FlatIpItem): Promise<boolean> => {
+            const key = itemKey(item);
+            setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: 'latency' } }));
+            try {
+                const res = await latencySingle(base, {
+                    host: item.ip,
+                    ip: item.resolvedIp || item.ip,
+                    port: item.port,
+                    probeHost: readProbeHost(),
+                    speedUrl: 'auto',
+                    timeoutMs,
+                    scanMode,
+                    rounds: 1,
+                });
+                if (res.ok && res.latency !== undefined) {
+                    const latency = res.latency;
+                    acc[key].latencies.push(latency);
+                    setItems(prev => prev.map(it => itemKey(it) === key ? { ...it, latency } : it));
+                } else {
+                    acc[key].lastError = res.error || '测延迟失败';
+                }
+            } catch (e) {
+                if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
+                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
+                    return false;
+                }
+                acc[key].lastError = e instanceof Error ? e.message : '未知错误';
+            }
+            setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
+            setBatchDone(d => d + 1);
+            return true;
+        };
+        try {
+            // 一个一个测，不并发，每 IP 之间隔 0.5 秒
+            for (let i = 0; i < targets.length && !busy.value && !cancelRef.current; i++) {
+                const ok = await runLatencyOne(targets[i]);
+                if (!ok) {
+                    busy.value = true;
+                    break;
+                }
+                if (i + 1 < targets.length && !busy.value && !cancelRef.current) {
+                    await sleep(500);
                 }
             }
         } finally {
@@ -430,7 +472,7 @@ export function SavedIpList() {
             }
         }
         const updated = await persistLatencyUpdates();
-        showToast(latencyCancelled ? `已取消：共 ${targets.length} 个，已测完 ${updated} 条延迟已保存` : (updated > 0 ? `探针测延迟完成：共 ${targets.length} 个，已更新 ${updated} 条延迟` : `探针测延迟完成：共 ${targets.length} 个，没有可更新的延迟`), updated > 0 ? 'success' : 'warning');
+        showToast(latencyCancelled ? `已取消：共 ${targets.length} 个，已测完 ${updated} 条延迟已保存` : (updated > 0 ? `测延迟完成：共 ${targets.length} 个，已更新 ${updated} 条延迟` : `测延迟完成：共 ${targets.length} 个，没有可更新的延迟`), updated > 0 ? 'success' : 'warning');
     };
 
     /**
@@ -501,16 +543,15 @@ export function SavedIpList() {
             // 不是一个 IP 连着测 3 次，是所有 IP 跑完一轮、再从头跑下一轮
             for (let pass = 0; pass < rounds && !busy.value && !cancelRef.current; pass++) {
                 setBatchPass(pass + 1);
-                // 每 8 个一批，并发 8，批与批之间隔 2 秒
-                for (let start = 0; start < targets.length && !busy.value && !cancelRef.current; start += 8) {
-                    const chunk = targets.slice(start, start + 8);
-                    const results = await Promise.all(chunk.map(item => runLatencyOne(item)));
-                    if (results.some(ok => !ok)) {
+                // 一个一个测，不并发，每 IP 之间隔 0.5 秒
+                for (let i = 0; i < targets.length && !busy.value && !cancelRef.current; i++) {
+                    const ok = await runLatencyOne(targets[i]);
+                    if (!ok) {
                         busy.value = true;
                         break;
                     }
-                    if (start + 8 < targets.length && !busy.value && !cancelRef.current) {
-                        await sleep(2000);
+                    if (i + 1 < targets.length && !busy.value && !cancelRef.current) {
+                        await sleep(500);
                     }
                 }
             }
@@ -548,8 +589,8 @@ export function SavedIpList() {
         showToast(latencyCancelled ? `已取消：共 ${targets.length} 个，已测完 ${updated} 条延迟已保存` : (updated > 0 ? `测抖动完成：共 ${targets.length} 个，已更新 ${updated} 条延迟` : `测抖动完成：共 ${targets.length} 个，没有可更新的延迟`), updated > 0 ? 'success' : 'warning');
     };
 
-    /** 一键批量测试：只测已勾选且当前可见的行；探针测延迟走 runProbeLatencyBatch（一轮，探针+延迟一起），测抖动走 runJitterBatch（3 轮），测速走下面通用流程（1 并发） */
-    const runBatch = async (kind: 'probeLatency' | 'speed' | 'jitter', targets: FlatIpItem[]) => {
+    /** 一键批量测试：只测已勾选且当前可见的行；测探针走 runProbeBatch（只探针 1 轮），测延迟走 runLatencyBatch（单轮），测抖动走 runJitterBatch（3 轮），测速走下面通用流程（1 并发） */
+    const runBatch = async (kind: 'probe' | 'latency' | 'speed' | 'jitter', targets: FlatIpItem[]) => {
         if (batchKind) return;
         if (targets.length === 0) {
             showToast('请先勾选要测试的 IP', 'warning');
@@ -558,10 +599,14 @@ export function SavedIpList() {
         const base = await getAgentBase();
         if (!base) return;
         if (await checkBusy(base)) return;
-        if (kind === 'probeLatency') {
+        if (kind === 'probe') {
             if (!(await checkEndpoint(base, '/probe'))) return;
+            await runProbeBatch(targets, base);
+            return;
+        }
+        if (kind === 'latency') {
             if (!(await checkEndpoint(base, '/latency'))) return;
-            await runProbeLatencyBatch(targets, base);
+            await runLatencyBatch(targets, base);
             return;
         }
         if (kind === 'jitter') {
@@ -789,7 +834,7 @@ export function SavedIpList() {
     };
 
     /** 批量测试的入口：从当前可见行里取已勾选的 */
-    const handleBatchClick = (kind: 'speed' | 'probeLatency' | 'jitter') => {
+    const handleBatchClick = (kind: 'speed' | 'probe' | 'latency' | 'jitter') => {
         const targets = filteredItemsSorted.filter(item => selectedItems.has(itemKey(item)));
         if (targets.length === 0) {
             showToast('请先勾选要测试的 IP', 'warning');
@@ -1315,12 +1360,21 @@ export function SavedIpList() {
                             </button>
                             <button
                                 type="button"
-                                onClick={() => handleBatchClick('probeLatency')}
+                                onClick={() => handleBatchClick('probe')}
                                 disabled={batchKind !== null}
-                                title="一轮全测：整批 IP 各跑一遍，每 IP 探针和延迟一起测，跑完一遍两个数据都有了"
+                                title="只测探针：整批 IP 各探一次，探完即显示"
+                                className="px-3 py-1 text-xs font-medium text-teal-800 bg-teal-100 rounded-full hover:bg-teal-200 dark:bg-teal-900 dark:text-teal-300 dark:hover:bg-teal-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                                {batchKind === 'probe' ? `测探针中 ${batchDone}/${batchTotal}…` : '测探针'}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => handleBatchClick('latency')}
+                                disabled={batchKind !== null}
+                                title="只测延迟：整批 IP 各测 1 次，只更新延迟列，丢包/抖动不动"
                                 className="px-3 py-1 text-xs font-medium text-emerald-800 bg-emerald-100 rounded-full hover:bg-emerald-200 dark:bg-emerald-900 dark:text-emerald-300 dark:hover:bg-emerald-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                             >
-                                {batchKind === 'probeLatency' ? `探针测延迟中 ${batchDone}/${batchTotal}…` : '探针测延迟'}
+                                {batchKind === 'latency' ? `测延迟中 ${batchDone}/${batchTotal}…` : '测延迟'}
                             </button>
                             <button
                                 type="button"
@@ -1394,7 +1448,7 @@ export function SavedIpList() {
                 <div className="mb-4">
                     <div className="flex justify-between text-xs text-gray-500 dark:text-gray-400 mb-1">
                         <span>
-                            {batchKind === 'probeLatency' ? '探针测延迟中' : batchKind === 'jitter' ? `测抖动中${batchRounds > 0 ? ` · 第 ${batchPass} / ${batchRounds} 轮` : ''}` : '下载测速中'}
+                            {batchKind === 'probe' ? '测探针中' : batchKind === 'latency' ? '测延迟中' : batchKind === 'jitter' ? `测抖动中${batchRounds > 0 ? ` · 第 ${batchPass} / ${batchRounds} 轮` : ''}` : '下载测速中'}
                         </span>
                         <span className="flex items-center gap-2">
                             <span>{batchDone} / {batchTotal}（{Math.round((batchDone / batchTotal) * 100)}%）</span>
@@ -1410,7 +1464,7 @@ export function SavedIpList() {
                     </div>
                     <div className="w-full h-2 bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                         <div
-                            className={`h-full rounded-full transition-all ${batchKind === 'probeLatency' ? 'bg-emerald-500' : batchKind === 'jitter' ? 'bg-amber-500' : 'bg-blue-500'}`}
+                            className={`h-full rounded-full transition-all ${batchKind === 'probe' ? 'bg-teal-500' : batchKind === 'latency' ? 'bg-emerald-500' : batchKind === 'jitter' ? 'bg-amber-500' : 'bg-blue-500'}`}
                             style={{ width: `${Math.min(100, Math.round((batchDone / batchTotal) * 100))}%` }}
                         />
                     </div>
