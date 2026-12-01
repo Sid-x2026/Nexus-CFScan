@@ -306,8 +306,11 @@ export function SavedIpList() {
      * 丢包/抖动即使是 0 也明确写 0，不再用 undefined 盖掉旧值。
      */
     /**
-     * 一键探针测延迟（探针 + 延迟 + 抖动一次跑完）：第一轮先跑探针再跑延迟，
-     * 探针和延迟第一轮测完就直接显示；抖动和丢包等 3 遍都跑完再一起算、一起显示。
+     * 一键探针测延迟（探针 + 延迟 + 抖动一次跑完），分两个阶段：
+     * 1）探针 1 轮：整批 IP 各探一次，探完即显示；
+     * 2）延迟 1 轮 × 抖动 3 轮：每轮把所有 IP 各测 1 次（rounds=1），
+     *    3 轮跑完再一起算抖动（最大减最小）和丢包。不是一个 IP 连着测 3 次，
+     *    是所有 IP 跑完一轮、再从头跑下一轮，拉开时间的 3 遍抖动才有参考价值。
      * 点按钮时只清探针、延迟、丢包、抖动这三项，速度不动。
      */
     const runProbeLatencyBatch = async (targets: FlatIpItem[], base: string) => {
@@ -318,9 +321,10 @@ export function SavedIpList() {
         speedUpdates.current = {};
         setBatchKind('probeLatency');
         setBatchDone(0);
-        setBatchTotal(targets.length * rounds);
+        // 总量 = 探针 1 遍 + 延迟 rounds 遍
+        setBatchTotal(targets.length * (1 + rounds));
         setBatchPass(0);
-        setBatchRounds(rounds);
+        setBatchRounds(0); // 探针阶段不显示轮次；延迟阶段再设为 rounds
         cancelRef.current = false;
         setCancelling(false);
         // 点按钮只清这三项：探针、延迟、丢包、抖动清掉，新结果出来再填；速度不动
@@ -332,30 +336,33 @@ export function SavedIpList() {
             return next;
         });
         const busy = { value: false };
-        // 单遍里测其中一个 IP 一次（rounds=1），成功就把延迟列刷新为目前最低值
-        const runOneRound = async (item: FlatIpItem, pass: number): Promise<boolean> => {
+        // 阶段一：探针 1 轮，整批 IP 各探一次，探完即显示在探针列
+        const runProbeOne = async (item: FlatIpItem): Promise<boolean> => {
             const key = itemKey(item);
-            // 第一轮先跑探针，探针结果立刻显示在探针列
-            if (pass === 0) {
-                setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: 'probe' } }));
-                try {
-                    const probeRes = await probeSingle(base, {
-                        host: item.ip,
-                        ip: item.resolvedIp || item.ip,
-                        port: item.port,
-                        probeHost: readProbeHost(),
-                        speedUrl: 'auto',
-                        timeoutMs,
-                    });
-                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], probe: probeRes } }));
-                } catch (e) {
-                    if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
-                        setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
-                        return false;
-                    }
-                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], probe: { ok: false, error: e instanceof Error ? e.message : '未知错误' } } }));
+            setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: 'probe' } }));
+            try {
+                const probeRes = await probeSingle(base, {
+                    host: item.ip,
+                    ip: item.resolvedIp || item.ip,
+                    port: item.port,
+                    probeHost: readProbeHost(),
+                    speedUrl: 'auto',
+                    timeoutMs,
+                });
+                setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined, probe: probeRes } }));
+            } catch (e) {
+                if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
+                    setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
+                    return false;
                 }
+                setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined, probe: { ok: false, error: e instanceof Error ? e.message : '未知错误' } } }));
             }
+            setBatchDone(d => d + 1);
+            return true;
+        };
+        // 阶段二：延迟每轮测 1 次（rounds=1），成功就把延迟列刷新为目前最低值
+        const runLatencyOne = async (item: FlatIpItem): Promise<boolean> => {
+            const key = itemKey(item);
             setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: 'latency' } }));
             try {
                 const res = await latencySingle(base, {
@@ -385,21 +392,39 @@ export function SavedIpList() {
                 acc[key].lastError = e instanceof Error ? e.message : '未知错误';
             }
             setRowTests(prev => ({ ...prev, [key]: { ...prev[key], testing: undefined } }));
+            setBatchDone(d => d + 1);
             return true;
         };
         try {
+            // 探针 1 轮：整批跑完
+            {
+                let idx = 0;
+                const worker = async () => {
+                    while (idx < targets.length && !busy.value && !cancelRef.current) {
+                        const item = targets[idx++];
+                        const ok = await runProbeOne(item);
+                        if (!ok) {
+                            busy.value = true;
+                            break;
+                        }
+                    }
+                };
+                await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()));
+            }
+            // 延迟 + 抖动：每轮把所有 IP 各测 1 次，3 轮跑完再一起算；
+            // 不是一个 IP 连着测 3 次，是所有 IP 跑完一轮、再从头跑下一轮
+            setBatchRounds(rounds);
             for (let pass = 0; pass < rounds && !busy.value && !cancelRef.current; pass++) {
                 setBatchPass(pass + 1);
                 let idx = 0;
                 const worker = async () => {
                     while (idx < targets.length && !busy.value && !cancelRef.current) {
                         const item = targets[idx++];
-                        const ok = await runOneRound(item, pass);
+                        const ok = await runLatencyOne(item);
                         if (!ok) {
                             busy.value = true;
                             break;
                         }
-                        setBatchDone(d => d + 1);
                     }
                 };
                 await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()));
