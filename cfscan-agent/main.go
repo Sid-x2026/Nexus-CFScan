@@ -695,7 +695,10 @@ func handleLatency(w http.ResponseWriter, r *http.Request) {
 
 // handleSpeed: POST /speed — single IP/port download speed test.
 // Downloads via ip:port with SNI = the speed URL's own host
-// (speed.cloudflare.com), capped at ~10 MB or ~8 s, whichever comes first.
+// (speed.cloudflare.com), capped at ~10 MB or ~14 s, whichever comes first.
+// 14 s 而不是 8 s：前端 /speed 超时是 15 s，后端须先回；8 s 时稍慢的边
+// 缘（5 MB 下 8 s 以上，即 <0.625 MB/s）直接报 context deadline exceeded，
+// 放宽到 14 s 后这类边缘能报出真实低速而不是报错，更容易挑。
 // NOTE: never use probeHost as SNI here — the speed file lives on
 // speed.cloudflare.com, and a node domain as SNI routes the request to
 // the node (or fails the handshake), so every test fails.
@@ -721,8 +724,10 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	if speedURL == "" || speedURL == "auto" {
 		speedURL = "https://speed.cloudflare.com/__down?bytes=5000000"
 	}
-	// Total budget: ~8 s max (or the caller's timeout if smaller).
-	total := 8 * time.Second
+	// Total budget: ~14 s max (or the caller's timeout if smaller).
+	// 须小于前端 /speed 的 15 s 超时，后端先回；8 s 时 5 MB 下不完就报
+	// context deadline exceeded，14 s 让 0.36 MB/s 以上的慢速也能报出数值。
+	total := 14 * time.Second
 	if req.TimeoutMs > 0 && time.Duration(req.TimeoutMs)*time.Millisecond < total {
 		total = time.Duration(req.TimeoutMs) * time.Millisecond
 	}
@@ -769,7 +774,7 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, speedResp{OK: false, ElapsedMs: ms(time.Since(start)), Error: fmt.Sprintf("HTTP %d", resp.StatusCode)})
 		return
 	}
-	// Cap at 5 MB; the context deadline caps the time at ~8 s.
+	// Cap at 5 MB; the context deadline caps the time at ~14 s.
 	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 5*1024*1024))
 	elapsed := time.Since(start)
 	elapsedMs := ms(elapsed)

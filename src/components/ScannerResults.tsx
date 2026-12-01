@@ -54,6 +54,7 @@ export function ScannerResults({ scanResults, onSaveSuccess }: IpScannerResultsA
     // 与 ScannerConfig 共用同一后端（默认 13335，LOCAL_AGENT_PORT 可改）。
     const [agentBase, setAgentBase] = useState<string | null>(null);
     const { showToast } = useToast();
+    const sleep = (ms: number) => new Promise<void>(r => setTimeout(r, ms));
 
     // 新一轮扫描结果来了（或结果被清空）：复检结果和勾选一并清掉
     useEffect(() => {
@@ -274,9 +275,13 @@ export function ScannerResults({ scanResults, onSaveSuccess }: IpScannerResultsA
         setBatchTotal(targets.length);
         const busy = { value: false };
         let idx = 0;
+        // 测速降到 1 并发、每次开测间隔 2000ms（与已保存库一致）：一次几十个下载
+        // 同时打过去，测速端会回 429 限流或把后面的连接拖慢到超时。
+        const concurrency = kind === 'speed' ? 1 : 4;
         const worker = async () => {
             while (idx < targets.length && !busy.value) {
                 const row = targets[idx++];
+                if (kind === 'speed') await sleep(2000);
                 const ok = await runSingleTest(row, kind, base);
                 if (!ok) {
                     busy.value = true;
@@ -286,7 +291,7 @@ export function ScannerResults({ scanResults, onSaveSuccess }: IpScannerResultsA
             }
         };
         try {
-            await Promise.all(Array.from({ length: Math.min(4, targets.length) }, () => worker()));
+            await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, () => worker()));
         } finally {
             setBatchKind(null);
         }

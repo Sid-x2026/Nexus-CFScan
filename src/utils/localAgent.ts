@@ -259,7 +259,7 @@ export async function probeSingle(baseUrl: string, req: SingleTestReq): Promise<
     return singleTest<SingleProbeResult>(baseUrl, '/probe', req, 12000);
 }
 
-/** 单条下载测速：经该 IP:端口下载测速文件，最多约 10 MB 或 8 秒 */
+/** 单条下载测速：经该 IP:端口下载测速文件，最多约 10 MB 或 14 秒 */
 export async function speedSingle(baseUrl: string, req: SingleTestReq): Promise<SingleSpeedResult> {
     return singleTest<SingleSpeedResult>(baseUrl, '/speed', req, 15000);
 }
