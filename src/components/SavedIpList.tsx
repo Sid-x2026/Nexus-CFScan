@@ -8,7 +8,7 @@ import {
 import { getColoName } from '../utils/colo';
 import { useToast } from './Toast';
 import { useConfirm } from './ConfirmDialog'; // Import Trash2 and RotateCw
-import { ListChecks, Trash2, RotateCw, FileText, File, Copy, ChevronDown, ChevronUp } from 'lucide-react';
+import { ListChecks, Trash2, RotateCw, FileText, File, Copy, ChevronDown, ChevronUp, MoveRight } from 'lucide-react';
 import { RegionDisplay } from './RegionDisplay';
 
 /** 与 ScannerConfig 的扫描参数共用同一个 localStorage 键：测延迟沿用其中的轮次/超时/方式 */
@@ -58,6 +58,10 @@ export function SavedIpList() {
     const [saveAsName, setSaveAsName] = useState('');
     const [isSavingAs, setIsSavingAs] = useState(false);
     const [showSaveAsModal, setShowSaveAsModal] = useState(false);
+    /** 转移：把勾选的 IP 移到一个新场景名，原场景里不再保留这些 IP */
+    const [moveName, setMoveName] = useState('');
+    const [isMoving, setIsMoving] = useState(false);
+    const [showMoveModal, setShowMoveModal] = useState(false);
     /** 地区筛选：下拉选一个机房代码（NRT/HKG/ICN…），只看该地区的 IP；'all' 为全部 */
     const [selectedRegion, setSelectedRegion] = useState<string>('all');
     /** 表头排序：点一下按该列升序，再点一下降序；默认按延迟升序（和原来一致） */
@@ -965,6 +969,56 @@ export function SavedIpList() {
         }
     };
 
+    /** 转移：把勾选的 IP 移到一个新场景里，原场景里不再保留这些 IP；
+     *  只对当前选中库里勾选的动手；原场景被移空了就直接删掉整个场景 */
+    const handleMoveSelected = async () => {
+        const targets = items.filter((item) => selectedInScopeKeys.has(itemKey(item)));
+        if (targets.length === 0) {
+            showToast('请先勾选要转移的 IP', 'warning');
+            return;
+        }
+        const name = moveName.trim();
+        if (!name) {
+            showToast('请先给转移起个场景名，比如 CF-2', 'warning');
+            return;
+        }
+        if (uniqueScenes.includes(name)) {
+            const ok = await confirm(`场景「${name}」已经有了，转移会覆盖它里面的内容，确定要覆盖吗？`, { confirmText: '确定覆盖' });
+            if (!ok) return;
+        }
+        setIsMoving(true);
+        try {
+            // 先存到新场景
+            const dataToSave = targets.map(({ sceneName, ...rest }) => rest);
+            await saveResults(name, dataToSave as ScanResult[], 'overwrite');
+            // 再从原场景里移除这些 IP
+            const scenesToUpdate = new Set<string>();
+            targets.forEach(item => scenesToUpdate.add(item.sceneName));
+            for (const scene of scenesToUpdate) {
+                if (scene === name) continue;
+                const sceneItems = items.filter(i => i.sceneName === scene);
+                const keepItems = sceneItems.filter(item => !selectedInScopeKeys.has(itemKey(item)));
+                if (keepItems.length === 0) {
+                    // 移空了：直接删掉整个场景，不留空壳
+                    await deleteScene(scene);
+                } else {
+                    const resultsToSave = keepItems.map(({ sceneName, ...rest }) => rest);
+                    await saveResults(scene, resultsToSave as ScanResult[], 'overwrite');
+                }
+            }
+            showToast(`已转移到场景「${name}」，共 ${targets.length} 个IP/域名，原场景已移除`, 'success');
+            setMoveName('');
+            setShowMoveModal(false);
+            setSelectedItems(new Set());
+            await loadData();
+            try { window.dispatchEvent(new CustomEvent('cf:scenes-changed')); } catch { /* 忽略 */ }
+        } catch (e) {
+            showToast(`转移失败: ${e instanceof Error ? e.message : '未知错误'}`, 'error');
+        } finally {
+            setIsMoving(false);
+        }
+    };
+
     const handleExportCsv = () => {
         if (filteredItemsSorted.length === 0) {
             showToast('没有可导出的数据', 'warning');
@@ -1506,6 +1560,20 @@ export function SavedIpList() {
                         <Copy className="w-4 h-4 mr-2" />
                         另存为
                     </button>
+                    <button
+                        onClick={() => {
+                            if (selectedInScopeCount === 0) {
+                                showToast('请先勾选要转移的 IP', 'warning');
+                                return;
+                            }
+                            setShowMoveModal(true);
+                        }}
+                        title="勾上要移走的 IP，转移到一个新场景，原场景里不再保留这些 IP"
+                        className="flex items-center px-4 py-2 font-bold text-white bg-amber-600 rounded hover:bg-amber-700 transition-colors"
+                    >
+                        <MoveRight className="w-4 h-4 mr-2" />
+                        转移
+                    </button>
             </div>
             {/* 另存为弹窗：输入新场景名，确认后把勾选的 IP 另存过去 */}
             {showSaveAsModal && (
@@ -1545,6 +1613,49 @@ export function SavedIpList() {
                                 className="px-4 py-2 text-sm font-medium text-white bg-teal-600 rounded-md hover:bg-teal-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
                             >
                                 {isSavingAs ? '另存中...' : '确定另存'}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {/* 转移弹窗：输入新场景名，确认后把勾选的 IP 移过去，原场景里不再保留 */}
+            {showMoveModal && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+                    onClick={() => setShowMoveModal(false)}
+                >
+                    <div
+                        className="bg-white dark:bg-gray-800 rounded-lg shadow-xl p-6 w-full max-w-sm"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <h3 className="text-lg font-semibold text-gray-700 dark:text-gray-200 mb-4">转移到新场景</h3>
+                        <p className="text-sm text-gray-500 dark:text-gray-400 mb-3">已勾选 {selectedInScopeCount} 个 IP，移到一个新场景，原场景里不再保留这些 IP，新场景进场景管理。</p>
+                        <input
+                            type="text"
+                            autoFocus
+                            value={moveName}
+                            onChange={(e) => setMoveName(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter') void handleMoveSelected();
+                            }}
+                            placeholder="另外一个场景名，比如 CF-2"
+                            className="w-full p-2 border rounded-md text-sm dark:bg-gray-600 dark:border-gray-500 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none mb-4"
+                        />
+                        <div className="flex justify-end gap-3">
+                            <button
+                                type="button"
+                                onClick={() => setShowMoveModal(false)}
+                                className="px-4 py-2 text-sm font-medium text-gray-800 bg-gray-100 rounded-md hover:bg-gray-200 dark:bg-gray-600 dark:text-gray-300 dark:hover:bg-gray-500 transition-colors"
+                            >
+                                取消
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => void handleMoveSelected()}
+                                disabled={isMoving || !moveName.trim()}
+                                className="px-4 py-2 text-sm font-medium text-white bg-amber-600 rounded-md hover:bg-amber-700 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
+                            >
+                                {isMoving ? '转移中...' : '确定转移'}
                             </button>
                         </div>
                     </div>
