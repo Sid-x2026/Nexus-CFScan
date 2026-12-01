@@ -333,6 +333,26 @@ func fetchTrace(ctx context.Context, ip string, port int, useTLS bool, sni strin
 // (a Cloudflare-hosted site whose trace the edge always serves). If
 // that lookup fails, ok stays true and colo/loc are left empty.
 // Returns (colo, loc, ok); ok is false only on dial / TLS handshake failure.
+// tlsHandshakeOK dials ip:port and completes one TLS handshake with the
+// given SNI. The whole handshake is bounded by timeout via a connection
+// deadline (tls.DialWithDialer only bounds the TCP dial, so a stalled
+// handshake could otherwise hang the handler past the frontend timeout).
+func tlsHandshakeOK(ip string, port int, sni string, timeout time.Duration) bool {
+	addr := net.JoinHostPort(ip, strconv.Itoa(port))
+	conn, err := (&net.Dialer{Timeout: timeout}).Dial("tcp", addr)
+	if err != nil {
+		return false
+	}
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	tlsConn := tls.Client(conn, &tls.Config{ServerName: sni, InsecureSkipVerify: true}) //nolint:gosec // IP dial: cert cannot match; SNI is what matters
+	if err := tlsConn.Handshake(); err != nil {
+		_ = conn.Close()
+		return false
+	}
+	_ = tlsConn.Close()
+	return true
+}
+
 func probeConnectivity(ip string, port int, timeout time.Duration, probeHost string) (string, string, bool) {
 	sni := strings.TrimSpace(probeHost)
 	if sni == "" || !isDomain(sni) {
@@ -344,11 +364,15 @@ func probeConnectivity(ip string, port int, timeout time.Duration, probeHost str
 	defer cancel()
 	addr := net.JoinHostPort(ip, strconv.Itoa(port))
 	if useTLS {
-		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: timeout}, "tcp", addr, &tls.Config{ServerName: sni, InsecureSkipVerify: true}) //nolint:gosec // IP dial: cert cannot match; SNI is what matters
-		if err != nil {
-			return "", "", false
+		// 先用节点域名当 SNI 握手；握不通再用 speed.cloudflare.com 退一步——
+		// 节点域名握手失败不等于 IP 不可用（有些边缘对该 SNI 的处理不一致，
+		// 但同一 IP 用 speed 域名能握通、就是个好的 CF 边缘），直接判不通
+		// 会把大量好 IP 误杀。退一步握通即算通，机房照常用 speed 域名拿。
+		if !tlsHandshakeOK(ip, port, sni, timeout) {
+			if sni == "speed.cloudflare.com" || !tlsHandshakeOK(ip, port, "speed.cloudflare.com", timeout) {
+				return "", "", false
+			}
 		}
-		_ = conn.Close()
 	} else {
 		conn, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 		if err != nil {
@@ -423,7 +447,19 @@ func measureTarget(ctx context.Context, t Target, p ScanPayload) *AgentResult {
 	lossPct := float64(failures) / float64(rounds) * 100
 	// Qualification: at least one success, best latency within limit,
 	// loss within limit. (rounds=3 + lossLimit=10 => all 3 must succeed.)
-	if best > p.LatencyLimit || lossPct > p.LossLimit {
+	// HTTPing 测的是 TTFB，比 TCPing 的 TCP 握手时间天然高，跟 CFData-WEB
+	// 一样按倍率放宽阈值：TLS 端口 ×4.0，非 TLS 端口 ×1.3；TCPing 不放宽。
+	// 否则 HTTPing 下一个 TCP 只要 45ms 的 IP，TTFB 约 180ms 就会被 180ms
+	// 阈值误杀，在别的工具（TCPing 或已放宽阈值）里却能通过。
+	effectiveLatencyLimit := p.LatencyLimit
+	if p.ScanMode == "httping" {
+		if tlsPorts[t.Port] {
+			effectiveLatencyLimit = int(float64(p.LatencyLimit) * 4.0)
+		} else {
+			effectiveLatencyLimit = int(float64(p.LatencyLimit) * 1.3)
+		}
+	}
+	if best > effectiveLatencyLimit || lossPct > p.LossLimit {
 		return nil
 	}
 	jitter := 0
@@ -463,7 +499,11 @@ func measureTarget(ctx context.Context, t Target, p ScanPayload) *AgentResult {
 	if probeHost != "" && isDomain(probeHost) && !probeOK {
 		return nil
 	}
-	if colo != "" && len(p.ColoFilter) > 0 {
+	// 第三方/自定义源是用户手挑的 IP，要的就是全测全出、机房照实回传，
+	// 前端再按机房筛；后端按机房丢会把用户已选的 IP 静默丢掉（混着
+	// 日/美/欧扫时最明显：只勾亚洲就把 LAX/FRA 全丢了），看着像“失败”。
+	// 段扫描（cf/cm/domain）仍按机房过滤，避免 TopN 被不需要的机房占满。
+	if colo != "" && len(p.ColoFilter) > 0 && p.Source != "third" {
 		allowed := false
 		for _, c := range p.ColoFilter {
 			if c == colo {
@@ -695,10 +735,10 @@ func handleLatency(w http.ResponseWriter, r *http.Request) {
 
 // handleSpeed: POST /speed — single IP/port download speed test.
 // Downloads via ip:port with SNI = the speed URL's own host
-// (speed.cloudflare.com), capped at ~10 MB or ~14 s, whichever comes first.
-// 14 s 而不是 8 s：前端 /speed 超时是 15 s，后端须先回；8 s 时稍慢的边
-// 缘（5 MB 下 8 s 以上，即 <0.625 MB/s）直接报 context deadline exceeded，
-// 放宽到 14 s 后这类边缘能报出真实低速而不是报错，更容易挑。
+// (speed.cloudflare.com). 窗口测速（参考 CFData-WEB runWindowedSpeedTest）：
+// 不再下固定 5MB——慢速/被限速的边缘下不完就报 context deadline exceeded，
+// 改为 6 秒窗口内能下多少算多少，按字节数/时间算速度。慢速报低速，
+// 只有 6 秒内 0 字节才算失败。整体须小于前端 /speed 的 15 s 超时，后端先回。
 // NOTE: never use probeHost as SNI here — the speed file lives on
 // speed.cloudflare.com, and a node domain as SNI routes the request to
 // the node (or fails the handshake), so every test fails.
@@ -722,15 +762,10 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	}
 	speedURL := strings.TrimSpace(req.SpeedURL)
 	if speedURL == "" || speedURL == "auto" {
-		speedURL = "https://speed.cloudflare.com/__down?bytes=5000000"
+		speedURL = "https://nexus-cfscan.pages.dev/speedtest-20mb.bin"
 	}
-	// Total budget: ~14 s max (or the caller's timeout if smaller).
-	// 须小于前端 /speed 的 15 s 超时，后端先回；8 s 时 5 MB 下不完就报
-	// context deadline exceeded，14 s 让 0.36 MB/s 以上的慢速也能报出数值。
-	total := 14 * time.Second
-	if req.TimeoutMs > 0 && time.Duration(req.TimeoutMs)*time.Millisecond < total {
-		total = time.Duration(req.TimeoutMs) * time.Millisecond
-	}
+	// 窗口测速不用固定总时长：建连用 dialTimeout，读数用 6 秒窗口，
+	// 整体由下面 client.Timeout（14 s）兜底，须小于前端 /speed 的 15 s 超时。
 	dialTimeout := 5 * time.Second
 	if req.TimeoutMs > 0 && time.Duration(req.TimeoutMs)*time.Millisecond < dialTimeout {
 		dialTimeout = time.Duration(req.TimeoutMs) * time.Millisecond
@@ -753,15 +788,16 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	if useTLS {
 		transport.TLSClientConfig = &tls.Config{ServerName: sni, InsecureSkipVerify: true} //nolint:gosec // IP dial: cert cannot match; SNI is what matters
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), total)
-	defer cancel()
-	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, speedURL, nil)
+	// 整体兜底 14 s（须小于前端 /speed 的 15 s 超时）；读数窗口固定 6 秒。
+	client := &http.Client{Transport: transport, Timeout: 14 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, speedURL, nil)
 	if err != nil {
 		writeJSON(w, http.StatusOK, speedResp{OK: false, Error: "测速地址无效：" + err.Error()})
 		return
 	}
 	httpReq.Host = sni
+	httpReq.Header.Set("User-Agent", "Mozilla/5.0")
+	httpReq.Header.Set("Accept-Encoding", "identity")
 	start := time.Now()
 	resp, err := client.Do(httpReq)
 	if err != nil {
@@ -770,15 +806,65 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, resp.Body)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if resp.StatusCode == http.StatusTooManyRequests {
+			writeJSON(w, http.StatusOK, speedResp{OK: false, ElapsedMs: ms(time.Since(start)), Error: "测速限流"})
+			return
+		}
 		writeJSON(w, http.StatusOK, speedResp{OK: false, ElapsedMs: ms(time.Since(start)), Error: fmt.Sprintf("HTTP %d", resp.StatusCode)})
 		return
 	}
-	// Cap at 5 MB; the context deadline caps the time at ~14 s.
-	n, _ := io.Copy(io.Discard, io.LimitReader(resp.Body, 5*1024*1024))
-	elapsed := time.Since(start)
-	elapsedMs := ms(elapsed)
-	if n <= 0 {
+	// 6 秒窗口读数（参考 CFData-WEB runWindowedSpeedTest）：独立 goroutine 读 chunk，
+	// 主循环在“6 秒到 / 读完 / 出错”时结束。读到的字节数除以实际耗时就是速度；
+	// 慢速只会报低速，不会超时报错；只有 0 字节才算失败。
+	buf := make([]byte, 32*1024)
+	var totalBytes int64
+	timeout := time.After(6 * time.Second)
+	measuredStart := time.Now()
+	type readChunk struct {
+		n   int
+		err error
+	}
+	chunks := make(chan readChunk, 16)
+	readerDone := make(chan struct{})
+	readerCtx, readerCancel := context.WithCancel(context.Background())
+	defer readerCancel()
+	go func() {
+		defer close(readerDone)
+		for {
+			n, err := resp.Body.Read(buf)
+			select {
+			case chunks <- readChunk{n: n, err: err}:
+			case <-readerCtx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	done := false
+loop:
+	for !done {
+		select {
+		case <-timeout:
+			done = true
+		case chunk := <-chunks:
+			if chunk.n > 0 {
+				totalBytes += int64(chunk.n)
+			}
+			if chunk.err != nil {
+				done = true
+				break loop
+			}
+		}
+	}
+	readerCancel()
+	resp.Body.Close()
+	<-readerDone
+	elapsed := time.Since(measuredStart)
+	elapsedMs := ms(time.Since(start))
+	if totalBytes <= 0 {
 		writeJSON(w, http.StatusOK, speedResp{OK: false, ElapsedMs: elapsedMs, Error: "未下载到数据"})
 		return
 	}
@@ -786,12 +872,11 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	if secs <= 0 {
 		secs = 0.001
 	}
-	// 下载速度按 MB/s 算：字节数 ÷ 秒数 ÷ 1e6。之前是 ×8 再除，算出来的是 Mbps，
-	// 前端却按 MB/s 显示，所以 118 Mbps 会显示成 118.0 MB/s。字段名 speedMbps 是旧名字，
+	// 下载速度按 MB/s 算：字节数 ÷ 秒数 ÷ 1e6。字段名 speedMbps 是旧名字，
 	// 实际值现在是 MB/s，前端按 MB/s 显示就对了。旧的已保存速度还是 Mbps 的数，重测一次就正过来。
-	mBps := float64(n) / secs / 1e6
+	mBps := float64(totalBytes) / secs / 1e6
 	mBps = float64(int(mBps*100)) / 100
-	writeJSON(w, http.StatusOK, speedResp{OK: true, SpeedMbps: mBps, Bytes: n, ElapsedMs: elapsedMs})
+	writeJSON(w, http.StatusOK, speedResp{OK: true, SpeedMbps: mBps, Bytes: totalBytes, ElapsedMs: elapsedMs})
 }
 
 // ---------------------------------------------------------------------------
