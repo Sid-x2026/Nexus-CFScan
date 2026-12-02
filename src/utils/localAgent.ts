@@ -78,6 +78,8 @@ export interface AgentProgress {
     results: AgentResult[];
     startedAt: number;
     finishedAt: number;
+    rateLimited?: boolean;
+    rateLimitReason?: string;
 }
 
 /**

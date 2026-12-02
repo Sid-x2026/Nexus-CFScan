@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Radar, ChevronDown, ChevronUp, RefreshCw, Square, Globe, Upload,
   Save, Download, Trash2, ShieldCheck, Loader2, Search, Pause, Play,
+  X, AlertTriangle,
 } from 'lucide-react';
 import {
   CF_CIDR_LIST, CM_CIDR_URL, COLO_ORDER, ASIAN_COLOS, CF_PORTS,
@@ -134,6 +135,8 @@ export function Discover(props: DiscoverProps) {
   const [scanSegTag, setScanSegTag] = useState('');
   const [scanStats, setScanStats] = useState<{ total: number; filtered: number; willScan: number } | null>(null);
   const [zeroResult, setZeroResult] = useState<{ segTag: string } | null>(null);
+  // CF 限流提示：agent 报 rateLimited 时填原因，横幅一直显示到下次扫描或用户点 ×
+  const [rateLimitInfo, setRateLimitInfo] = useState<string | null>(null);
   const stopRef = useRef(false);
   const [scanPaused, setScanPaused] = useState(false);
   const pausedRef = useRef(false);
@@ -351,6 +354,7 @@ export function Discover(props: DiscoverProps) {
       return;
     }
     setZeroResult(null);
+    setRateLimitInfo(null);
     setScanStats(null);
     let candidates: string[];
     let total: number;
@@ -438,6 +442,12 @@ export function Discover(props: DiscoverProps) {
           }
           setScanBatch(i + 1);
           setScanScanned(scannedSoFar + p.done);
+          // agent 明确报限流：记下原因并中止整轮扫描（不再发下一批）
+          if (p.rateLimited) {
+            setRateLimitInfo(p.rateLimitReason || '检测到 CF 限流');
+            stopRef.current = true;
+            break;
+          }
           if (!p.running) break;
           await sleep(1000);
         }
@@ -756,6 +766,27 @@ export function Discover(props: DiscoverProps) {
         {/* 扫描进度 */}
         {(scanRunning || scanStats) && (
           <div className="mt-4 rounded-ios-sm bg-ios-gray dark:bg-[#2C2C2E] px-4 py-3 space-y-2">
+            {rateLimitInfo && (
+              <div className="rounded-ios-sm border border-red-500/30 bg-red-500/10 px-4 py-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-red-600 dark:text-red-400 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0" /> 检测到 CF 限流，已自动中止扫描
+                    </p>
+                    <p className="text-xs text-gray-600 dark:text-gray-300 mt-1">{rateLimitInfo}</p>
+                    <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">把线程数调低（比如 32 改 16）或等一会儿再扫；已扫到的合格 IP 已进池，不会丢。</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRateLimitInfo(null)}
+                    className="shrink-0 rounded-full p-1 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200"
+                    title="关闭提示"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
             {scanStats && (
               <div className="flex flex-wrap gap-2 text-xs">
                 <span className="ios-pill bg-white dark:bg-[#3A3A3C] text-gray-700 dark:text-gray-200">这段共 {formatIpCount(scanStats.total)} 个</span>
