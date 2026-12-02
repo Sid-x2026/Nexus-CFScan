@@ -35,15 +35,19 @@ export function poolKey(ip: string, port?: number): string {
   return port ? `${ip}:${port}` : ip;
 }
 
-/** 合并：新结果并入旧池（同 IP:端口只留一条，测过的数据优先保留） */
+/** 合并：新结果并入旧池（同 IP:端口只留一条，测过的数据优先保留）。
+ * 顺序：真正新的 IP 插到最前面（按进来顺序）；已有的 IP 保持原来的相对位置不动，
+ * 重扫不会把它顶到前面（addedAt 也保留原来的）。不再按评级排序——默认视图
+ * 就是最新在前；列头排序里没有评级。 */
 export function mergePool(oldItems: PoolItem[], incoming: ScanResult[]): PoolItem[] {
   const map = new Map<string, PoolItem>();
   for (const it of oldItems) map.set(poolKey(it.ip, it.port), it);
+  const freshKeys: string[] = [];
   for (const r of incoming) {
     const key = poolKey(r.ip, r.port);
     const prev = map.get(key);
     if (prev) {
-      // 已有记录：新测到的值覆盖，未测到的保留旧值
+      // 已有记录：新测到的值覆盖，未测到的保留旧值（位置不动，addedAt 保留原来的）
       const merged: ScanResult = {
         ...prev,
         ...r,
@@ -61,12 +65,26 @@ export function mergePool(oldItems: PoolItem[], incoming: ScanResult[]): PoolIte
       map.set(key, toPoolItem(merged));
     } else {
       map.set(key, toPoolItem(r));
+      freshKeys.push(key);
     }
   }
-  const out = Array.from(map.values());
-  // 排序：评级高在前，其次延迟低在前
-  out.sort((a, b) => (b.rating - a.rating) || ((a.latencyMs ?? 9999) - (b.latencyMs ?? 9999)));
-  return out.slice(0, MAX_POOL_SIZE);
+  // 真正新的在最前面（按进来顺序），已有的保持原来的相对顺序
+  const freshKeySet = new Set(freshKeys);
+  const fresh = freshKeys
+    .map((k) => map.get(k))
+    .filter((it): it is PoolItem => it !== undefined);
+  const old = Array.from(map.values()).filter((it) => !freshKeySet.has(poolKey(it.ip, it.port)));
+  const all = [...fresh, ...old];
+  if (all.length <= MAX_POOL_SIZE) return all;
+  // 超上限：新进来的全留；老的只留评级最高的，保住好 IP 不被新 IP 挤掉
+  // （不按最老截——老的好 IP 评级高，截掉就亏了）。
+  const keepOldCount = Math.max(0, MAX_POOL_SIZE - fresh.length);
+  const keptOld = [...old]
+    .sort((a, b) => b.rating - a.rating)
+    .slice(0, keepOldCount);
+  const keptOldSet = new Set(keptOld.map((it) => poolKey(it.ip, it.port)));
+  const orderedOld = old.filter((it) => keptOldSet.has(poolKey(it.ip, it.port)));
+  return [...fresh, ...orderedOld];
 }
 
 /** 从 KV 读一个库 */

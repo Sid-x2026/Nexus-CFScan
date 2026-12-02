@@ -40,7 +40,7 @@ interface PoolTableProps {
   toast: ToastFn;
 }
 
-type TableSortKey = 'ip' | 'colo' | 'speed' | 'jitter' | 'loss';
+type TableSortKey = 'ip' | 'colo' | 'speed' | 'jitter' | 'loss' | 'addedAt';
 type SortDir = 'asc' | 'desc';
 
 export function PoolTable(props: PoolTableProps) {
@@ -99,6 +99,11 @@ export function PoolTable(props: PoolTableProps) {
       }
       return 0;
     };
+    const toAddedTime = (s: string | undefined): number | undefined => {
+      if (!s) return undefined;
+      const t = Date.parse(s);
+      return Number.isNaN(t) ? undefined : t;
+    };
     arr.sort((a, b) => {
       switch (sortKey) {
         case 'ip': {
@@ -113,6 +118,15 @@ export function PoolTable(props: PoolTableProps) {
           return cmpMissingLast(a.jitterMs, b.jitterMs);
         case 'loss':
           return cmpMissingLast(a.lossPct, b.lossPct);
+        case 'addedAt': {
+          // 缺 addedAt 的旧数据当成最老，升序降序都排最后
+          const ta = toAddedTime(a.addedAt);
+          const tb = toAddedTime(b.addedAt);
+          if (ta === undefined && tb === undefined) return 0;
+          if (ta === undefined) return 1;
+          if (tb === undefined) return -1;
+          return (ta - tb) * dir;
+        }
         default:
           return 0;
       }
@@ -147,6 +161,18 @@ export function PoolTable(props: PoolTableProps) {
     } else {
       setSortKey(null);
       setSortDir(null);
+    }
+  };
+
+  // 「最新」排序：第一次点按进池时间倒序（最新在前），再点取消（回到插入顺序，
+  // 插入顺序本身就是最新的在前，所以效果一致）。和列头排序共用同一组状态，互斥。
+  const handleLatestClick = () => {
+    if (sortKey === 'addedAt') {
+      setSortKey(null);
+      setSortDir(null);
+    } else {
+      setSortKey('addedAt');
+      setSortDir('desc');
     }
   };
 
@@ -399,6 +425,17 @@ export function PoolTable(props: PoolTableProps) {
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          onClick={handleLatestClick}
+          aria-pressed={sortKey === 'addedAt'}
+          title="按进池时间倒序，最新进池的在最上面；再点取消"
+          className={`rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap ${
+            sortKey === 'addedAt' ? 'bg-ios-blue text-white' : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
+          }`}
+        >
+          最新{sortKey === 'addedAt' ? ' ↓' : ''}
+        </button>
       </div>
 
       {/* 工具栏 */}
