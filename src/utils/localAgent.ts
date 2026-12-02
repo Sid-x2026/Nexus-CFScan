@@ -76,6 +76,12 @@ export interface AgentProgress {
     since: number;
     count: number;
     results: AgentResult[];
+    // 机房过滤掉的 IP（延迟+握手都过了，机房不在选中列表里），带机房；
+    // 全量累计返回，前端按 IP 合并进黑名单 map，不进优选池。
+    filtered?: AgentResult[];
+    // 真正完成测量的裸 IP（全量累计返回；前端用最新一份过滤本批，
+    // 只把扫过的 IP 记进黑名单，中途停止时没扫过的不会被误记）。
+    attempted?: string[];
     startedAt: number;
     finishedAt: number;
     rateLimited?: boolean;

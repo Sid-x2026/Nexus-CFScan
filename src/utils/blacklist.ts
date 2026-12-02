@@ -71,6 +71,16 @@ export function clearBlacklist(): void {
   localStorage.removeItem(BLACKLIST_KEY);
 }
 
+/** 删除黑名单里的某一个分组（按 groupBlacklistByColo 的 key，如机房代码或「未知」），返回新 map。 */
+export function removeBlacklistGroup(map: BlacklistMap, key: string): BlacklistMap {
+  const next: BlacklistMap = {};
+  for (const [ip, entry] of Object.entries(map)) {
+    const k = entry.colo || entry.country || '未知';
+    if (k !== key) next[ip] = entry;
+  }
+  return next;
+}
+
 /** 黑名单里的 IP 总数 */
 export function blacklistCount(map: BlacklistMap): number {
   return Object.keys(map).length;
@@ -106,11 +116,11 @@ export function groupBlacklistByCountry(map: BlacklistMap): { country: string; i
 /**
  * 按机房分组（显示和导出都走这个）：
  * - 有 colo 的按机房代码分（如 SIN、LAX），同国家的几个机房不再并在一起；
- * - 没 colo 的按 country 分：「未知」= 合格了、但探针没拿到机房（trace 失败）；
- *   「未达标」= 延迟/握手没达标，根本没走到探机房那步（不是机房识别失败）。
- * 两者不要混在一起，否则没达标的大量 IP 会把「未知」撑得很大、误导判断。
- * key 是分组键（机房代码，或「未达标」/「未知」）；label 是显示文字
- * （机房组如「SIN 新加坡」，「未达标」/「未知」组 label 就是它本身）。
+ * - 没 colo 的都归「未知」：合格了但 trace 没拿到机房的，和延迟/握手没达标、
+ *   根本没走到探机房那步的，都在这里（2026-12-02 起前端不再写「未达标」）。
+ * key 是分组键（机房代码，或「未知」）；label 是显示文字
+ * （机房组如「SIN 新加坡」，「未知」组 label 就是它本身）。
+ * 旧数据里残留的「未达标」仍当普通分组显示、排最后，不用特殊处理。
  */
 export function groupBlacklistByColo(map: BlacklistMap): { key: string; label: string; ips: string[] }[] {
   const groups = new Map<string, string[]>();

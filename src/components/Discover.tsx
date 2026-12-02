@@ -17,7 +17,7 @@ import { countryOfColo, regionOfColo, REGION_META, getColoText, type RegionId } 
 import { thresholdForRegion, loosestThreshold, type V2Settings } from '../utils/settings';
 import {
   addToBlacklist, clearBlacklist, blacklistCount,
-  groupBlacklistByColo, exportBlacklistText, downloadText,
+  groupBlacklistByColo, exportBlacklistText, downloadText, removeBlacklistGroup,
   type BlacklistMap,
 } from '../utils/blacklist';
 import {
@@ -425,10 +425,15 @@ export function Discover(props: DiscoverProps) {
         let lastDone = 0;
         const batchQualified: ScanResult[] = [];
         const batchColo = new Map<string, { colo?: string; country?: string }>();
+        // 本批真正完成测量的 IP（裸 IP）。轮询里从 agent 的 attempted 全量
+        // 列表累计，批末写黑名单时只对这里面的 IP 写——中途停止时没扫过
+        // 的 IP 不会进黑名单，下次还能再扫。
+        const attemptedSet = new Set<string>();
         while (!stopRef.current) {
           const p = await fetchAgentProgress(agentBaseUrl, since);
           since += p.count;
           lastDone = p.done;
+          for (const ip of p.attempted ?? []) attemptedSet.add(ip);
           for (const r of p.results) {
             const sr = toScanResult(r);
             batchColo.set(sr.ip, { colo: sr.colo, country: sr.country });
@@ -439,6 +444,12 @@ export function Discover(props: DiscoverProps) {
             const limit = thresholdForRegion(settings.thresholds, region);
             if (sr.latencyMs > limit) continue;
             batchQualified.push({ ...sr, addedAt: new Date().toISOString(), segTag });
+          }
+          // 机房过滤掉的 IP（延迟+握手都过了，机房不在选中列表里）：
+          // 只记机房进 batchColo，黑名单按机房分；不进 batchQualified，不进池。
+          for (const r of p.filtered ?? []) {
+            const sr = toScanResult(r);
+            batchColo.set(sr.ip, { colo: sr.colo, country: sr.country });
           }
           setScanBatch(i + 1);
           setScanScanned(scannedSoFar + p.done);
@@ -452,15 +463,18 @@ export function Discover(props: DiscoverProps) {
           await sleep(1000);
         }
         scannedSoFar += lastDone;
-        // 本批扫过的 IP 记进黑名单（达标与否都记）
+        // 本批扫过的 IP 记进黑名单（达标与否都记）；只记 attemptedSet 里的
+        // （真正测完的），中途停止时没扫过的 IP 不写，下次还能再扫。
         const { map: nextBl } = addToBlacklist(
           blacklistRef.current,
-          batchIps.map((raw) => {
+          batchIps
+            .filter((raw) => attemptedSet.has(raw.split(':')[0]))
+            .map((raw) => {
             const bare = raw.split(':')[0];
             const info = batchColo.get(bare);
-            // 在 batchColo 里 = 合格了（country 是实测国家，机房没拿到时为「未知」）；
-            // 不在 = 没达标、没走到探机房那步，记「未达标」，别留空被归到「未知」。
-            return { ip: bare, colo: info?.colo, country: info ? info.country : '未达标' };
+            // 在 batchColo 里 = 有机房信息（合格的，或机房过滤掉的；country 是实测国家，
+            // 机房没拿到时为「未知」）；不在 = 延迟/握手没达标、没走到探机房那步，机房未知。
+            return { ip: bare, colo: info?.colo, country: info ? info.country : '未知' };
           }),
         );
         onBlacklistChange(nextBl);
@@ -518,6 +532,14 @@ export function Discover(props: DiscoverProps) {
       : `cfscan-blacklist-${new Date().toISOString().slice(0, 10)}.txt`;
     downloadText(name, text);
     toast('黑名单已导出', 'success');
+  };
+
+  // ---- 黑名单单个分组删除 ----
+  const handleDeleteBlacklistGroup = (groupKey: string, label: string, count: number) => {
+    if (window.confirm(`确定要删除黑名单里的「${label}」吗？共 ${count} 个 IP，删除后这些 IP 下次扫描时会重新扫。`)) {
+      onBlacklistChange(removeBlacklistGroup(blacklist, groupKey));
+      toast(`已删除「${label}」（${count} 个 IP）`, 'success');
+    }
   };
 
   const blGroups = groupBlacklistByColo(blacklist);
@@ -866,14 +888,27 @@ export function Discover(props: DiscoverProps) {
           <div className="flex flex-wrap gap-2">
             {blGroups.length === 0 && <span className="text-xs text-gray-400">暂无黑名单记录</span>}
             {blGroups.map((g) => (
-              <button
-                key={g.key} type="button"
-                onClick={() => handleExportBlacklist(g.key)}
-                className="rounded-full bg-ios-gray-2 dark:bg-[#2C2C2E] px-3 py-1 text-xs font-medium text-gray-600 dark:text-gray-300"
-                title={`导出 ${g.label} 的 ${g.ips.length} 个 IP`}
+              <span
+                key={g.key}
+                className="inline-flex items-center rounded-full bg-ios-gray-2 dark:bg-[#2C2C2E] pl-3 pr-1 py-1"
               >
-                {g.label}（{g.ips.length}）
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportBlacklist(g.key)}
+                  className="text-xs font-medium text-gray-600 dark:text-gray-300"
+                  title={`导出 ${g.label} 的 ${g.ips.length} 个 IP`}
+                >
+                  {g.label}（{g.ips.length}）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteBlacklistGroup(g.key, g.label, g.ips.length)}
+                  className="ml-1 flex h-4 w-4 items-center justify-center rounded-full text-gray-400 hover:bg-ios-red/10 hover:text-ios-red"
+                  title={`删除 ${g.label}（${g.ips.length} 个 IP）`}
+                >
+                  ×
+                </button>
+              </span>
             ))}
           </div>
         </div>
