@@ -2,7 +2,7 @@
 // 结构：发现新 IP → 优选池（主）→ 订阅。登录态与旧版一致（JWT_SECRET）。
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Moon, Sun, Gauge } from 'lucide-react';
+import { Moon, Sun, Gauge, RefreshCw } from 'lucide-react';
 import { Login } from './components/Login';
 import { useToast } from './components/Toast';
 import { PoolTable } from './components/PoolTable';
@@ -100,6 +100,12 @@ export default function App() {
       setAgentOnline(false);
     }
   }, []);
+  // 手动刷新：只有点刷新按钮时才转圈，自动 30 秒轮询不触发
+  const [probing, setProbing] = useState(false);
+  const handleProbeAgent = async () => {
+    setProbing(true);
+    try { await probeAgent(); } finally { setProbing(false); }
+  };
   useEffect(() => {
     if (!authed) return;
     probeAgent();
@@ -471,6 +477,15 @@ export default function App() {
                 : '本地代理未连接：扫描、测速需要先启动本地代理（默认端口 13335）'}
             </p>
           </div>
+          <button
+            type="button"
+            className="ios-btn-gray !px-2.5"
+            onClick={handleProbeAgent}
+            disabled={probing}
+            title="重新检测本地代理"
+          >
+            <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
+          </button>
           <button
             type="button"
             className="ios-btn-gray"

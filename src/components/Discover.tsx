@@ -613,17 +613,6 @@ export function Discover(props: DiscoverProps) {
               </>
             )}
           </button>
-          {scanRunning && (
-            <button type="button" className="ios-btn-gray" onClick={handlePauseToggle}>
-              {scanPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
-              {scanPaused ? '继续' : '暂停'}
-            </button>
-          )}
-          {scanRunning && (
-            <button type="button" className="ios-btn-danger" onClick={handleStop}>
-              <Square className="w-4 h-4" /> 停止
-            </button>
-          )}
           <button
             type="button"
             className="ios-btn-text"
@@ -762,6 +751,55 @@ export function Discover(props: DiscoverProps) {
           </div>
         )}
 
+        {/* 扫描进度 */}
+        {(scanRunning || scanStats) && (
+          <div className="mt-4 rounded-ios-sm bg-ios-gray dark:bg-[#2C2C2E] px-4 py-3 space-y-2">
+            {scanStats && (
+              <div className="flex flex-wrap gap-2 text-xs">
+                <span className="ios-pill bg-white dark:bg-[#3A3A3C] text-gray-700 dark:text-gray-200">这段共 {formatIpCount(scanStats.total)} 个</span>
+                <span className="ios-pill bg-white dark:bg-[#3A3A3C] text-gray-700 dark:text-gray-200">黑名单已过滤 {scanStats.filtered} 个</span>
+                <span className="ios-pill bg-ios-blue/10 text-ios-blue">本次将扫 {scanStats.willScan} 个</span>
+              </div>
+            )}
+            {scanRunning && (
+              <>
+                <div className="text-sm text-gray-600 dark:text-gray-300">
+                  第 {scanBatch}/{scanTotalBatches} 批 · 已扫 {scanScanned} 个 · 合格 {scanQualified} 个
+                  {scanSegTag && <span className="text-gray-400"> · {scanSegTag}</span>}
+                  {scanPaused && <span className="text-ios-orange"> · 已暂停</span>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="h-2 flex-1 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-ios-blue transition-all duration-500"
+                      style={{ width: `${scanProgressPct}%` }}
+                    />
+                  </div>
+                  <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0 w-9 text-right">{scanProgressPct}%</span>
+                </div>
+              </>
+            )}
+            {!scanRunning && scanStats && scanQualified > 0 && (
+              <div className="text-sm text-gray-600 dark:text-gray-300">
+                扫描完成：{scanQualified} 个合格 IP 已进入优选池
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 暂停 / 停止（扫描时跟在进度框后面） */}
+        {scanRunning && (
+          <div className="mt-3 flex gap-2">
+            <button type="button" className="ios-btn-gray" onClick={handlePauseToggle}>
+              {scanPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+              {scanPaused ? '继续' : '暂停'}
+            </button>
+            <button type="button" className="ios-btn-danger" onClick={handleStop}>
+              <Square className="w-4 h-4" /> 停止
+            </button>
+          </div>
+        )}
+
         {/* 扫描日志（平时隐藏，扫描时才在黑名单上方出现） */}
         {scanRunning && (
           <ScanLogPanel agentBaseUrl={agentBaseUrl} active={scanRunning} embedded />
@@ -806,42 +844,6 @@ export function Discover(props: DiscoverProps) {
             ))}
           </div>
         </div>
-
-        {/* 扫描进度 */}
-        {(scanRunning || scanStats) && (
-          <div className="mt-4 rounded-ios-sm bg-ios-gray dark:bg-[#2C2C2E] px-4 py-3 space-y-2">
-            {scanStats && (
-              <div className="flex flex-wrap gap-2 text-xs">
-                <span className="ios-pill bg-white dark:bg-[#3A3A3C] text-gray-700 dark:text-gray-200">这段共 {formatIpCount(scanStats.total)} 个</span>
-                <span className="ios-pill bg-white dark:bg-[#3A3A3C] text-gray-700 dark:text-gray-200">黑名单已过滤 {scanStats.filtered} 个</span>
-                <span className="ios-pill bg-ios-blue/10 text-ios-blue">本次将扫 {scanStats.willScan} 个</span>
-              </div>
-            )}
-            {scanRunning && (
-              <>
-                <div className="text-sm text-gray-600 dark:text-gray-300">
-                  第 {scanBatch}/{scanTotalBatches} 批 · 已扫 {scanScanned} 个 · 合格 {scanQualified} 个
-                  {scanSegTag && <span className="text-gray-400"> · {scanSegTag}</span>}
-                  {scanPaused && <span className="text-ios-orange"> · 已暂停</span>}
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className="h-2 flex-1 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-ios-blue transition-all duration-500"
-                      style={{ width: `${scanProgressPct}%` }}
-                    />
-                  </div>
-                  <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0 w-9 text-right">{scanProgressPct}%</span>
-                </div>
-              </>
-            )}
-            {!scanRunning && scanStats && scanQualified > 0 && (
-              <div className="text-sm text-gray-600 dark:text-gray-300">
-                扫描完成：{scanQualified} 个合格 IP 已进入优选池
-              </div>
-            )}
-          </div>
-        )}
 
         {/* 0 结果：扩大再扫 */}
         {zeroResult && !scanRunning && (
