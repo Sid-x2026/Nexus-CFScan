@@ -593,15 +593,92 @@ export function Discover(props: DiscoverProps) {
           </button>
         </div>
 
-        {/* 段规模提示 */}
+        {/* IP 段库（段选择放主卡片，不藏进更多） */}
         {(source === 'cf' || source === 'cm') && (
-          <p className="text-xs text-gray-500 dark:text-gray-400 mt-3">
-            {segmentsLoading
-              ? '正在加载 IP 段…'
-              : `已选 ${source === 'cf' ? selectedCfCidrs.length : selectedCmCidrs.length} 段，共 ${formatIpCount(selectedSegTotal)} 个 IP`}
-            {source === 'cf' && cfFallback && '（KV 为空，使用内置 CF 官方段兜底）'}
-          </p>
+          <div className="mt-4">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">
+                IP 段库（{SOURCE_LABELS[source]}）
+              </h3>
+              <button type="button" className="ios-btn-text" onClick={handleSync} disabled={syncing}>
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? '同步中…' : '同步最新 IP 段'}
+              </button>
+            </div>
+            {segmentsLoading ? (
+              <p className="text-xs text-gray-400">正在加载 IP 段…</p>
+            ) : (source === 'cf' ? cfSegments : cmSegments).length === 0 ? (
+              <p className="text-xs text-gray-400">暂无 IP 段，请点「同步最新 IP 段」。</p>
+            ) : (
+              <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
+                {(source === 'cf' ? cfSegments : cmSegments).map((s) => (
+                  <button
+                    key={s.cidr} type="button"
+                    onClick={() => {
+                      const setSegs = source === 'cf' ? setCfSegments : setCmSegments;
+                      const segs = source === 'cf' ? cfSegments : cmSegments;
+                      setSegs(segs.map((x) => (x.cidr === s.cidr ? { ...x, selected: !x.selected } : x)));
+                    }}
+                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                      s.selected
+                        ? 'bg-ios-blue text-white'
+                        : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
+                    }`}
+                    title={`${s.cidr}（${formatIpCount(cidrSize(s.cidr))} 个 IP）`}
+                  >
+                    {s.cidr}
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
+              {segmentsLoading
+                ? ''
+                : `已选 ${source === 'cf' ? selectedCfCidrs.length : selectedCmCidrs.length} 段，共 ${formatIpCount(selectedSegTotal)} 个 IP`}
+              {source === 'cf' && cfFallback && '（KV 为空，使用内置 CF 官方段兜底）'}
+            </p>
+          </div>
         )}
+
+        {/* 黑名单（放主卡片，不藏进更多） */}
+        <div className="mt-4">
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5" /> 已扫黑名单（{blCount} 个 IP）
+            </h3>
+            <div className="flex gap-1">
+              <button type="button" className="ios-btn-text" onClick={() => handleExportBlacklist()}>
+                <Download className="w-3.5 h-3.5" /> 导出全部
+              </button>
+              <button
+                type="button" className="ios-btn-text text-ios-red"
+                onClick={() => {
+                  if (window.confirm('确定要清空已扫黑名单吗？清空后这些 IP 下次扫描时会重新扫。')) {
+                    clearBlacklist();
+                    onBlacklistChange({});
+                    toast('黑名单已清空', 'success');
+                  }
+                }}
+              >
+                <Trash2 className="w-3.5 h-3.5" /> 清空
+              </button>
+            </div>
+          </div>
+          <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口），下次扫描先过滤。按国家分组导出：</p>
+          <div className="flex flex-wrap gap-2">
+            {blGroups.length === 0 && <span className="text-xs text-gray-400">暂无黑名单记录</span>}
+            {blGroups.map((g) => (
+              <button
+                key={g.country} type="button"
+                onClick={() => handleExportBlacklist(g.country)}
+                className="rounded-full bg-ios-gray-2 dark:bg-[#2C2C2E] px-3 py-1 text-xs font-medium text-gray-600 dark:text-gray-300"
+                title={`导出 ${g.country} 的 ${g.ips.length} 个 IP`}
+              >
+                {g.country}（{g.ips.length}）
+              </button>
+            ))}
+          </div>
+        </div>
 
         {/* 扫描进度 */}
         {(scanRunning || scanStats) && (
@@ -696,47 +773,41 @@ export function Discover(props: DiscoverProps) {
           </div>
           <p className="px-4 pb-3 text-xs text-gray-400">全局设置：首轮探针用它当 SNI 握手，换节点、换域名时改这里。</p>
 
-          {/* 延迟上限（按地区） */}
-          <div className="px-4 pt-2 pb-1">
-            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">延迟上限（按地区，扫时按 IP 实测机房取对应值）</h3>
-          </div>
-          {REGION_ROWS.map((r) => (
-            <div key={r.id} className="ios-row">
-              <span className="text-sm flex-1">{r.label}</span>
-              <input
-                type="number" min={1} value={settings.thresholds[r.id]}
-                onChange={(e) => onSettingsChange({
-                  ...settings,
-                  thresholds: { ...settings.thresholds, [r.id]: Math.max(1, parseInt(e.target.value, 10) || REGION_META[r.id].defaultLatency) },
-                })}
-                className="ios-input-sm w-20 text-center"
-              />
-              <span className="text-xs text-gray-400">ms</span>
-            </div>
-          ))}
-
-          {/* 机房选择（按地区分组，默认收起） */}
+          {/* 机房与延迟上限（按地区，合在一起） */}
           <div className="px-4 pt-3 pb-1 flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">机房</h3>
+            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">机房与延迟上限（按地区）</h3>
             <button type="button" className="ios-btn-text" onClick={() => setColos([...ASIAN_COLOS])}>
               恢复默认（亚洲 5 机房）
             </button>
           </div>
+          <p className="px-4 pb-2 text-xs text-gray-400">扫时按 IP 实测机房取对应地区的延迟上限；点地区名展开选机房。</p>
           {REGION_ROWS.map((r) => {
             const regionColos = COLO_ORDER[r.label] || [];
             const selectedInRegion = regionColos.filter((c) => colos.includes(c)).length;
             const open = expandedRegion === r.id;
             return (
               <div key={r.id}>
-                <button
-                  type="button"
-                  className="ios-row w-full text-left"
-                  onClick={() => setExpandedRegion(open ? null : r.id)}
-                >
-                  <span className="text-sm font-medium flex-1">{r.label}</span>
-                  <span className="text-xs text-gray-400">{regionColos.length} 个机房 · 已选 {selectedInRegion} 个 · 延迟上限 {settings.thresholds[r.id]}ms</span>
-                  {open ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
-                </button>
+                <div className="ios-row">
+                  <button
+                    type="button"
+                    className="flex-1 text-left flex items-center gap-2 min-w-0"
+                    onClick={() => setExpandedRegion(open ? null : r.id)}
+                  >
+                    <span className="text-sm font-medium shrink-0">{r.label}</span>
+                    <span className="text-xs text-gray-400 truncate">{regionColos.length} 个机房 · 已选 {selectedInRegion} 个</span>
+                    {open ? <ChevronUp className="w-4 h-4 text-gray-400 shrink-0" /> : <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />}
+                  </button>
+                  <span className="text-xs text-gray-400 shrink-0">延迟 ≤</span>
+                  <input
+                    type="number" min={1} value={settings.thresholds[r.id]}
+                    onChange={(e) => onSettingsChange({
+                      ...settings,
+                      thresholds: { ...settings.thresholds, [r.id]: Math.max(1, parseInt(e.target.value, 10) || REGION_META[r.id].defaultLatency) },
+                    })}
+                    className="ios-input-sm w-20 text-center shrink-0"
+                  />
+                  <span className="text-xs text-gray-400 shrink-0">ms</span>
+                </div>
                 {open && (
                   <div className="px-4 pb-3 pt-1">
                     <div className="flex flex-wrap gap-2">
@@ -765,47 +836,6 @@ export function Discover(props: DiscoverProps) {
               </div>
             );
           })}
-
-          {/* IP 段库 */}
-          <div className="px-4 pt-3 pb-1 flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">
-              IP 段库（{SOURCE_LABELS[source]}）
-            </h3>
-            <button type="button" className="ios-btn-text" onClick={handleSync} disabled={syncing}>
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              {syncing ? '同步中…' : '同步最新 IP 段'}
-            </button>
-          </div>
-          {(source === 'cf' || source === 'cm') && (
-            <div className="px-4 pb-3">
-              {segmentsLoading ? (
-                <p className="text-xs text-gray-400">正在加载…</p>
-              ) : (source === 'cf' ? cfSegments : cmSegments).length === 0 ? (
-                <p className="text-xs text-gray-400">暂无 IP 段，请点「同步最新 IP 段」。</p>
-              ) : (
-                <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
-                  {(source === 'cf' ? cfSegments : cmSegments).map((s) => (
-                    <button
-                      key={s.cidr} type="button"
-                      onClick={() => {
-                        const setSegs = source === 'cf' ? setCfSegments : setCmSegments;
-                        const segs = source === 'cf' ? cfSegments : cmSegments;
-                        setSegs(segs.map((x) => (x.cidr === s.cidr ? { ...x, selected: !x.selected } : x)));
-                      }}
-                      className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                        s.selected
-                          ? 'bg-ios-blue text-white'
-                          : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
-                      }`}
-                      title={`${s.cidr}（${formatIpCount(cidrSize(s.cidr))} 个 IP）`}
-                    >
-                      {s.cidr}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
 
           {/* 域名源 */}
           {source === 'domain' && (
@@ -873,45 +903,6 @@ export function Discover(props: DiscoverProps) {
             </div>
           )}
 
-          {/* 黑名单 */}
-          <div className="px-4 pt-3 pb-1 flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" /> 已扫黑名单（{blCount} 个 IP）
-            </h3>
-            <div className="flex gap-1">
-              <button type="button" className="ios-btn-text" onClick={() => handleExportBlacklist()}>
-                <Download className="w-3.5 h-3.5" /> 导出全部
-              </button>
-              <button
-                type="button" className="ios-btn-text text-ios-red"
-                onClick={() => {
-                  if (window.confirm('确定要清空已扫黑名单吗？清空后这些 IP 下次扫描时会重新扫。')) {
-                    clearBlacklist();
-                    onBlacklistChange({});
-                    toast('黑名单已清空', 'success');
-                  }
-                }}
-              >
-                <Trash2 className="w-3.5 h-3.5" /> 清空
-              </button>
-            </div>
-          </div>
-          <div className="px-4 pb-4">
-            <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口），下次扫描先过滤。按国家分组导出：</p>
-            <div className="flex flex-wrap gap-2">
-              {blGroups.length === 0 && <span className="text-xs text-gray-400">暂无黑名单记录</span>}
-              {blGroups.map((g) => (
-                <button
-                  key={g.country} type="button"
-                  onClick={() => handleExportBlacklist(g.country)}
-                  className="rounded-full bg-ios-gray-2 dark:bg-[#2C2C2E] px-3 py-1 text-xs font-medium text-gray-600 dark:text-gray-300"
-                  title={`导出 ${g.country} 的 ${g.ips.length} 个 IP`}
-                >
-                  {g.country}（{g.ips.length}）
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       )}
 
