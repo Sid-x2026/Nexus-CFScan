@@ -2,6 +2,8 @@
 // 按 IP 记（不按端口），存在浏览器 localStorage，不走服务器。
 // 扫过的 IP 自动记入（达标与否都记）；选段扫描前先过滤。
 
+import { getColoText } from './colo';
+
 export const BLACKLIST_KEY = 'CFSCAN_V2_BLACKLIST';
 export const BLACKLIST_META_KEY = 'CFSCAN_V2_BLACKLIST_META';
 
@@ -101,16 +103,52 @@ export function groupBlacklistByCountry(map: BlacklistMap): { country: string; i
   return out;
 }
 
-/** 导出 .txt：按国家分组（`# 日本` 下面是日本的 IP）；只导一个国家时只含该组 */
-export function exportBlacklistText(map: BlacklistMap, onlyCountry?: string): string {
-  const groups = groupBlacklistByCountry(map).filter((g) => !onlyCountry || g.country === onlyCountry);
+/**
+ * 按机房分组（显示和导出都走这个）：
+ * - 有 colo 的按机房代码分（如 SIN、LAX），同国家的几个机房不再并在一起；
+ * - 没 colo 的按 country 分：「未知」= 合格了、但探针没拿到机房（trace 失败）；
+ *   「未达标」= 延迟/握手没达标，根本没走到探机房那步（不是机房识别失败）。
+ * 两者不要混在一起，否则没达标的大量 IP 会把「未知」撑得很大、误导判断。
+ * key 是分组键（机房代码，或「未达标」/「未知」）；label 是显示文字
+ * （机房组如「SIN 新加坡」，「未达标」/「未知」组 label 就是它本身）。
+ */
+export function groupBlacklistByColo(map: BlacklistMap): { key: string; label: string; ips: string[] }[] {
+  const groups = new Map<string, string[]>();
+  for (const [ip, entry] of Object.entries(map)) {
+    const key = entry.colo || entry.country || '未知';
+    const list = groups.get(key) ?? [];
+    list.push(ip);
+    groups.set(key, list);
+  }
+  const out = Array.from(groups.entries()).map(([key, ips]) => {
+    let label = key;
+    if (key !== '未知' && key !== '未达标') {
+      const name = getColoText(key);
+      label = name && name !== key ? `${key} ${name}` : key;
+    }
+    return { key, label, ips: ips.sort() };
+  });
+  // 「未知」「未达标」都排最后（「未达标」在「未知」之后），其余按数量降序
+  const tailRank = (k: string) => (k === '未达标' ? 2 : k === '未知' ? 1 : 0);
+  out.sort((a, b) => {
+    const ra = tailRank(a.key);
+    const rb = tailRank(b.key);
+    if (ra !== rb) return ra - rb;
+    return b.ips.length - a.ips.length;
+  });
+  return out;
+}
+
+/** 导出 .txt：按机房分组（`# SIN 新加坡` 下面是该机房的 IP）；只导一组时只含该组 */
+export function exportBlacklistText(map: BlacklistMap, onlyKey?: string): string {
+  const groups = groupBlacklistByColo(map).filter((g) => !onlyKey || g.key === onlyKey);
   const lines: string[] = [];
   lines.push('# Nexus-CFScan 已扫黑名单');
   lines.push(`# 导出时间：${new Date().toLocaleString('zh-CN')}`);
   lines.push(`# 共 ${groups.reduce((s, g) => s + g.ips.length, 0)} 个 IP`);
   lines.push('');
   for (const g of groups) {
-    lines.push(`# ${g.country}（${g.ips.length} 个）`);
+    lines.push(`# ${g.label}（${g.ips.length} 个）`);
     for (const ip of g.ips) lines.push(ip);
     lines.push('');
   }

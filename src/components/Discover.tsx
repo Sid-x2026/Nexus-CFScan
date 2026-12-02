@@ -12,11 +12,11 @@ import {
   parseDirectEntries, isDomainName, resolveDomainToIp, randomCfPort,
   type CidrSegment, type ScanResult, type SourceKind, SOURCE_LABELS,
 } from '../utils/scanner';
-import { countryOfColo, regionOfColo, REGION_META, type RegionId } from '../utils/colo';
+import { countryOfColo, regionOfColo, REGION_META, getColoText, type RegionId } from '../utils/colo';
 import { thresholdForRegion, loosestThreshold, type V2Settings } from '../utils/settings';
 import {
   addToBlacklist, clearBlacklist, blacklistCount,
-  groupBlacklistByCountry, exportBlacklistText, downloadText,
+  groupBlacklistByColo, exportBlacklistText, downloadText,
   type BlacklistMap,
 } from '../utils/blacklist';
 import {
@@ -501,16 +501,16 @@ export function Discover(props: DiscoverProps) {
   };
 
   // ---- 黑名单导出 / 清空 ----
-  const handleExportBlacklist = (country?: string) => {
-    const text = exportBlacklistText(blacklist, country);
-    const name = country
-      ? `cfscan-blacklist-${country}-${new Date().toISOString().slice(0, 10)}.txt`
+  const handleExportBlacklist = (groupKey?: string) => {
+    const text = exportBlacklistText(blacklist, groupKey);
+    const name = groupKey
+      ? `cfscan-blacklist-${groupKey}-${new Date().toISOString().slice(0, 10)}.txt`
       : `cfscan-blacklist-${new Date().toISOString().slice(0, 10)}.txt`;
     downloadText(name, text);
     toast('黑名单已导出', 'success');
   };
 
-  const blGroups = groupBlacklistByCountry(blacklist);
+  const blGroups = groupBlacklistByColo(blacklist);
   const blCount = blacklistCount(blacklist);
 
   // 扫描进度百分比：优先用已扫 / 本次将扫，拿不到时退回批数
@@ -831,17 +831,17 @@ export function Discover(props: DiscoverProps) {
               </button>
             </div>
           </div>
-          <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口），下次扫描先过滤。按国家分组导出：</p>
+          <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口），下次扫描先过滤。按机房分组导出：</p>
           <div className="flex flex-wrap gap-2">
             {blGroups.length === 0 && <span className="text-xs text-gray-400">暂无黑名单记录</span>}
             {blGroups.map((g) => (
               <button
-                key={g.country} type="button"
-                onClick={() => handleExportBlacklist(g.country)}
+                key={g.key} type="button"
+                onClick={() => handleExportBlacklist(g.key)}
                 className="rounded-full bg-ios-gray-2 dark:bg-[#2C2C2E] px-3 py-1 text-xs font-medium text-gray-600 dark:text-gray-300"
-                title={`导出 ${g.country} 的 ${g.ips.length} 个 IP`}
+                title={`导出 ${g.label} 的 ${g.ips.length} 个 IP`}
               >
-                {g.country}（{g.ips.length}）
+                {g.label}（{g.ips.length}）
               </button>
             ))}
           </div>
@@ -969,7 +969,10 @@ export function Discover(props: DiscoverProps) {
                               : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
                           }`}
                         >
-                          {c}
+                          {(() => {
+                            const name = getColoText(c);
+                            return name === c ? c : `${c} ${name}`;
+                          })()}
                         </button>
                       ))}
                     </div>
