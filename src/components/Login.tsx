@@ -30,6 +30,7 @@ export function Login({ onLogin }: LoginProps) {
       if (result.success) {
         if (result.token) localStorage.setItem('JWT_SECRET', result.token);
         if (result.apiToken) localStorage.setItem('APITOKEN', result.apiToken);
+        localStorage.setItem('auth_token', 'true');
         onLogin();
       } else {
         setError(result.message || '密码错误');
