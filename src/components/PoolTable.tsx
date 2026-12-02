@@ -341,7 +341,7 @@ export function PoolTable(props: PoolTableProps) {
         {filtered.length === 0 ? (
           <div className="px-4 py-10 text-center text-sm text-gray-400">
             {items.length === 0
-              ? '池子还是空的。去下面「发现新 IP」扫一段，合格的会自动进来。'
+              ? '池子还是空的。去上面「发现新 IP」扫一段，合格的会自动进来。'
               : '没有符合筛选条件的 IP。'}
           </div>
         ) : (

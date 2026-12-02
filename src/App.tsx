@@ -1,5 +1,5 @@
 // Nexus-CFScan v2 主界面
-// 结构：优选池（主）→ 发现新 IP → 订阅。登录态与旧版一致（JWT_SECRET）。
+// 结构：发现新 IP → 优选池（主）→ 订阅。登录态与旧版一致（JWT_SECRET）。
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Moon, Sun, Gauge } from 'lucide-react';
@@ -425,6 +425,18 @@ export default function App() {
       </header>
 
       <main className="max-w-5xl mx-auto px-4 py-5 space-y-5">
+        <Discover
+          agentBaseUrl={agentBaseUrl}
+          agentOnline={agentOnline}
+          settings={settings}
+          onSettingsChange={handleSettingsChange}
+          onQualified={handleQualified}
+          onScanStateChange={setScanRunning}
+          toast={showToast}
+          blacklist={blacklist}
+          onBlacklistChange={handleBlacklistChange}
+        />
+
         {poolLoading ? (
           <div className="ios-card p-10 text-center text-sm text-gray-400">
             <Gauge className="w-6 h-6 animate-pulse mx-auto mb-2" />
@@ -453,18 +465,6 @@ export default function App() {
             toast={showToast}
           />
         )}
-
-        <Discover
-          agentBaseUrl={agentBaseUrl}
-          agentOnline={agentOnline}
-          settings={settings}
-          onSettingsChange={handleSettingsChange}
-          onQualified={handleQualified}
-          onScanStateChange={setScanRunning}
-          toast={showToast}
-          blacklist={blacklist}
-          onBlacklistChange={handleBlacklistChange}
-        />
 
         <SubList refreshKey={subRefreshKey} toast={showToast} />
 
