@@ -1,0 +1,94 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* iOS 风格基础：浅灰底 + 大圆角卡片 + 系统字体 */
+body {
+  @apply bg-ios-gray text-gray-900 antialiased;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Helvetica Neue', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+.dark body {
+  @apply bg-[#000000] text-gray-100;
+}
+
+/* iOS 分组卡片 */
+.ios-card {
+  @apply bg-white rounded-ios shadow-ios;
+}
+.dark .ios-card {
+  @apply bg-[#1C1C1E] shadow-none;
+  border: 1px solid rgba(255,255,255,0.08);
+}
+
+/* iOS 分组列表行 */
+.ios-row {
+  @apply flex items-center gap-3 px-4 py-3;
+}
+.ios-row + .ios-row {
+  border-top: 1px solid rgba(60,60,67,0.08);
+}
+.dark .ios-row + .ios-row {
+  border-top-color: rgba(255,255,255,0.08);
+}
+
+/* iOS 主按钮 */
+.ios-btn-primary {
+  @apply inline-flex items-center justify-center gap-2 rounded-full bg-ios-blue px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0066d6] active:bg-[#0055b3] disabled:opacity-50 disabled:cursor-not-allowed;
+}
+/* iOS 次要按钮（灰底胶囊） */
+.ios-btn-gray {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full bg-ios-gray-2 px-3.5 py-1.5 text-sm font-medium text-gray-700 transition-colors hover:bg-[#dcdce0] active:bg-[#cfcfd4] disabled:opacity-50 disabled:cursor-not-allowed;
+}
+.dark .ios-btn-gray {
+  @apply bg-[#2C2C2E] text-gray-200 hover:bg-[#3A3A3C];
+}
+/* iOS 危险按钮 */
+.ios-btn-danger {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full bg-ios-red/10 px-3.5 py-1.5 text-sm font-medium text-ios-red transition-colors hover:bg-ios-red/20 disabled:opacity-50 disabled:cursor-not-allowed;
+}
+/* iOS 文本按钮 */
+.ios-btn-text {
+  @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-sm font-medium text-ios-blue transition-colors hover:bg-ios-blue/10 disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+/* iOS 分段控制器 */
+.ios-segmented {
+  @apply inline-flex rounded-full bg-ios-gray-2 p-0.5;
+}
+.dark .ios-segmented {
+  @apply bg-[#2C2C2E];
+}
+.ios-segmented button {
+  @apply rounded-full px-3.5 py-1.5 text-sm font-medium text-gray-600 transition-all;
+}
+.ios-segmented button[aria-pressed="true"] {
+  @apply bg-white text-gray-900 shadow-sm;
+}
+.dark .ios-segmented button[aria-pressed="true"] {
+  @apply bg-[#636366] text-white;
+}
+
+/* iOS 输入框 */
+.ios-input {
+  @apply w-full rounded-ios-sm border border-ios-gray-2 bg-white px-3.5 py-2.5 text-sm text-gray-900 outline-none transition-shadow placeholder:text-gray-400 focus:border-ios-blue focus:ring-2 focus:ring-ios-blue/20;
+}
+.dark .ios-input {
+  @apply border-[#38383A] bg-[#2C2C2E] text-gray-100 placeholder:text-gray-500;
+}
+.ios-input-sm {
+  @apply rounded-full border border-ios-gray-2 bg-white px-3 py-1.5 text-sm text-gray-900 outline-none transition-shadow placeholder:text-gray-400 focus:border-ios-blue focus:ring-2 focus:ring-ios-blue/20;
+}
+.dark .ios-input-sm {
+  @apply border-[#38383A] bg-[#2C2C2E] text-gray-100 placeholder:text-gray-500;
+}
+
+/* iOS 胶囊徽章 */
+.ios-pill {
+  @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold;
+}
+
+/* 细滚动条 */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background-color: #c7c7cc; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background-color: #aeaeb2; }

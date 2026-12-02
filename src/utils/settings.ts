@@ -1,0 +1,82 @@
+// Nexus-CFScan v2 全局设置（浏览器 localStorage）
+// 探针域名沿用老前端的 key `CF_PROBE_HOST`，旧设置自动迁移过来。
+
+import { REGION_META, type RegionId } from './colo';
+
+export const SPEED_URL = 'https://nexus-cfscan.pages.dev/speedtest-20mb.bin';
+
+export interface RegionThresholds {
+  asia: number;
+  us: number;
+  eu: number;
+}
+
+export interface V2Settings {
+  /** 探针域名（SNI），全局一个 */
+  probeHost: string;
+  /** 各地区延迟上限（ms） */
+  thresholds: RegionThresholds;
+  /** 批间隔（秒）：30 / 60 / 120 */
+  batchIntervalSec: number;
+  /** 默认扫描数量 */
+  defaultCount: number;
+  /** 默认线程数 */
+  defaultThreads: number;
+}
+
+export const DEFAULT_SETTINGS: V2Settings = {
+  probeHost: '',
+  thresholds: {
+    asia: REGION_META.asia.defaultLatency,
+    us: REGION_META.us.defaultLatency,
+    eu: REGION_META.eu.defaultLatency,
+  },
+  batchIntervalSec: 60,
+  defaultCount: 500,
+  defaultThreads: 32,
+};
+
+const SETTINGS_KEY = 'CFSCAN_V2_SETTINGS';
+const PROBE_HOST_KEY = 'CF_PROBE_HOST'; // 老前端 key，沿用以自动迁移
+
+export function loadSettings(): V2Settings {
+  let saved: Partial<V2Settings> = {};
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (raw) saved = JSON.parse(raw) as Partial<V2Settings>;
+  } catch {
+    saved = {};
+  }
+  // 探针域名：优先读老 key（旧设置自动迁移）
+  const probeHost = localStorage.getItem(PROBE_HOST_KEY) || saved.probeHost || '';
+  return {
+    probeHost,
+    thresholds: { ...DEFAULT_SETTINGS.thresholds, ...(saved.thresholds || {}) },
+    batchIntervalSec: saved.batchIntervalSec ?? DEFAULT_SETTINGS.batchIntervalSec,
+    defaultCount: saved.defaultCount ?? DEFAULT_SETTINGS.defaultCount,
+    defaultThreads: saved.defaultThreads ?? DEFAULT_SETTINGS.defaultThreads,
+  };
+}
+
+export function saveSettings(s: V2Settings): void {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+    if (s.probeHost) localStorage.setItem(PROBE_HOST_KEY, s.probeHost);
+  } catch {
+    // 忽略存储失败
+  }
+}
+
+/** 某地区对应的延迟上限 */
+export function thresholdForRegion(t: RegionThresholds, region: RegionId): number {
+  if (region === 'asia') return t.asia;
+  if (region === 'us') return t.us;
+  if (region === 'eu') return t.eu;
+  return Math.max(t.asia, t.us, t.eu);
+}
+
+/** 一批选中机房里最宽松的延迟上限（拨号阶段用它做短路判断） */
+export function loosestThreshold(t: RegionThresholds, regions: RegionId[]): number {
+  if (regions.length === 0) return Math.max(t.asia, t.us, t.eu);
+  return Math.max(...regions.map((r) => thresholdForRegion(t, r)));
+}

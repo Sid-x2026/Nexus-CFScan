@@ -1,0 +1,486 @@
+// Nexus-CFScan v2 主界面
+// 结构：优选池（主）→ 发现新 IP → 订阅。登录态与旧版一致（JWT_SECRET）。
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Moon, Sun, Gauge } from 'lucide-react';
+import { Login } from './components/Login';
+import { useToast } from './components/Toast';
+import { PoolTable } from './components/PoolTable';
+import { Discover } from './components/Discover';
+import { FissionPanel } from './components/FissionPanel';
+import { SubList } from './components/SubList';
+import {
+  MAIN_POOL_NAME, loadLibrary, saveLibrary, loadLibraryNames,
+  deleteLibrary, mergePool, poolKey, toPoolItem, type PoolItem,
+} from './utils/pool';
+import { loadSettings, saveSettings, SPEED_URL, type V2Settings } from './utils/settings';
+import {
+  loadBlacklist, saveBlacklist, type BlacklistMap,
+} from './utils/blacklist';
+import { probeLocalAgent, speedSingle, latencySingle, AGENT_BUSY_ERROR } from './utils/localAgent';
+import type { ScanResult } from './utils/scanner';
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+export default function App() {
+  const { showToast } = useToast();
+  const [authed, setAuthed] = useState(() => {
+    try { return localStorage.getItem('auth_token') === 'true'; } catch { return false; }
+  });
+  const [dark, setDark] = useState(() => {
+    try { return localStorage.getItem('CFSCAN_THEME') === 'dark'; } catch { return false; }
+  });
+
+  // 设置 / 黑名单
+  const [settings, setSettings] = useState<V2Settings>(() => loadSettings());
+  const [blacklist, setBlacklist] = useState<BlacklistMap>(() => loadBlacklist());
+
+  // 本地代理
+  const [agentBaseUrl, setAgentBaseUrl] = useState<string | null>(null);
+  const [agentOnline, setAgentOnline] = useState(false);
+  const [agentVersion, setAgentVersion] = useState('');
+
+  // 池子
+  const [mainPool, setMainPool] = useState<PoolItem[]>([]);
+  const [poolLoading, setPoolLoading] = useState(true);
+  const [libraryNames, setLibraryNames] = useState<string[]>([MAIN_POOL_NAME]);
+  const [currentLibrary, setCurrentLibrary] = useState<string>(MAIN_POOL_NAME);
+  const [customItems, setCustomItems] = useState<PoolItem[]>([]);
+  const [checked, setChecked] = useState<Map<string, PoolItem>>(new Map());
+  const [scanRunning, setScanRunning] = useState(false);
+
+  // 裂变 / 订阅
+  const [fissionOpen, setFissionOpen] = useState(false);
+  const [subRefreshKey, setSubRefreshKey] = useState(0);
+
+  // 自动测速队列
+  const [speedPending, setSpeedPending] = useState<Set<string>>(new Set());
+  const speedQueueRef = useRef<PoolItem[]>([]);
+  const speedWorkerRef = useRef(false);
+  const scanRunningRef = useRef(false);
+  const agentBaseUrlRef = useRef<string | null>(null);
+  const mainPoolRef = useRef<PoolItem[]>([]);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  scanRunningRef.current = scanRunning;
+  agentBaseUrlRef.current = agentBaseUrl;
+  mainPoolRef.current = mainPool;
+
+  const viewItems = currentLibrary === MAIN_POOL_NAME ? mainPool : customItems;
+
+  // ---- 主题 ----
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+    try { localStorage.setItem('CFSCAN_THEME', dark ? 'dark' : 'light'); } catch { /* 忽略 */ }
+  }, [dark]);
+
+  // ---- 登录过期自愈 ----
+  useEffect(() => {
+    const handler = () => setAuthed(false);
+    window.addEventListener('auth:expired', handler);
+    return () => window.removeEventListener('auth:expired', handler);
+  }, []);
+
+  // ---- 探本地代理 ----
+  const probeAgent = useCallback(async () => {
+    const res = await probeLocalAgent();
+    if (res.online) {
+      setAgentBaseUrl(res.baseUrl);
+      setAgentOnline(true);
+      setAgentVersion(res.status.version || '');
+    } else {
+      setAgentBaseUrl(null);
+      setAgentOnline(false);
+    }
+  }, []);
+  useEffect(() => {
+    if (!authed) return;
+    probeAgent();
+    const timer = setInterval(probeAgent, 30000);
+    return () => clearInterval(timer);
+  }, [authed, probeAgent]);
+
+  // ---- 池子加载 ----
+  const loadPool = useCallback(async () => {
+    setPoolLoading(true);
+    try {
+      const [names, pool] = await Promise.all([loadLibraryNames(), loadLibrary(MAIN_POOL_NAME)]);
+      setLibraryNames(names);
+      setMainPool(pool);
+      // 主库里缺速度的，补进自动测速队列（最多 30 个）
+      const missing = pool.filter((it) => it.speedMbps === undefined).slice(0, 30);
+      if (missing.length) enqueueSpeedTests(missing);
+    } catch {
+      showToast('优选池加载失败', 'error');
+    } finally {
+      setPoolLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!authed) return;
+    loadPool();
+  }, [authed, loadPool]);
+
+  // ---- 切库 ----
+  const handleLibraryChange = async (name: string) => {
+    setCurrentLibrary(name);
+    if (name === MAIN_POOL_NAME) return;
+    try {
+      const items = await loadLibrary(name);
+      setCustomItems(items);
+    } catch {
+      showToast('加载自定库失败', 'error');
+      setCustomItems([]);
+    }
+  };
+
+  // ---- 设置 / 黑名单变更 ----
+  const handleSettingsChange = (s: V2Settings) => {
+    setSettings(s);
+    saveSettings(s);
+  };
+  const handleBlacklistChange = (m: BlacklistMap) => {
+    setBlacklist(m);
+    saveBlacklist(m);
+  };
+
+  // ---- 主库保存（防抖，省 KV 写入次数） ----
+  const saveMainPoolSoon = useCallback(() => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveLibrary(MAIN_POOL_NAME, mainPoolRef.current).catch(() => {
+        showToast('优选池保存失败', 'error');
+      });
+    }, 5000);
+  }, [showToast]);
+
+  // ---- 新扫到的合格 IP 进优选池 ----
+  const handleQualified = useCallback((results: ScanResult[], segTag: string) => {
+    const incoming = results.map((r) => ({ ...r, segTag: r.segTag || segTag }));
+    setMainPool((prev) => {
+      const merged = mergePool(prev, incoming);
+      // 新进来的（之前不在池子里、且没速度的）进自动测速队列
+      const prevKeys = new Set(prev.map((it) => poolKey(it.ip, it.port)));
+      const fresh = merged.filter((it) => !prevKeys.has(poolKey(it.ip, it.port)) && it.speedMbps === undefined);
+      if (fresh.length) enqueueSpeedTests(fresh);
+      return merged;
+    });
+    saveMainPoolSoon();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saveMainPoolSoon]);
+
+  // ---- 自动测速队列（顺序后台跑，探针→延迟→速度；扫描进行中时暂停） ----
+  function enqueueSpeedTests(items: PoolItem[]) {
+    const queue = speedQueueRef.current;
+    const queuedKeys = new Set(queue.map((it) => poolKey(it.ip, it.port)));
+    const toAdd = items.filter((it) => !queuedKeys.has(poolKey(it.ip, it.port)));
+    if (!toAdd.length) return;
+    speedQueueRef.current = [...queue, ...toAdd];
+    setSpeedPending((prev) => {
+      const next = new Set(prev);
+      for (const it of toAdd) next.add(poolKey(it.ip, it.port));
+      return next;
+    });
+    runSpeedWorker();
+  }
+
+  async function runSpeedWorker() {
+    if (speedWorkerRef.current) return;
+    speedWorkerRef.current = true;
+    let consecutiveFailures = 0;
+    try {
+      while (speedQueueRef.current.length > 0) {
+        // 扫描进行中时暂停，等扫描结束再测（agent 同一时间只跑一个任务）
+        if (scanRunningRef.current) {
+          await sleep(5000);
+          continue;
+        }
+        const baseUrl = agentBaseUrlRef.current;
+        if (!baseUrl) {
+          await sleep(5000);
+          continue;
+        }
+        const item = speedQueueRef.current[0];
+        const key = poolKey(item.ip, item.port);
+        try {
+          const res = await speedSingle(baseUrl, {
+            host: item.ip, ip: item.ip, port: item.port, speedUrl: SPEED_URL,
+          });
+          consecutiveFailures = 0;
+          if (res.ok && res.speedMbps !== undefined) {
+            setMainPool((prev) => prev.map((it) =>
+              poolKey(it.ip, it.port) === key ? toPoolItem({ ...it, speedMbps: res.speedMbps }) : it,
+            ));
+            saveMainPoolSoon();
+          }
+        } catch (e) {
+          consecutiveFailures++;
+          if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
+            // agent 正忙（在扫），等一会儿再试，不计入失败
+            consecutiveFailures = 0;
+            await sleep(5000);
+            continue;
+          }
+          if (consecutiveFailures >= 3) {
+            showToast('自动测速连续失败，已暂停（可能本地代理断开）', 'error');
+            speedQueueRef.current = [];
+            setSpeedPending(new Set());
+            break;
+          }
+        }
+        // 队首测完（无论成败都移出），隔 2 秒再测下一个（防测速端限流）
+        speedQueueRef.current = speedQueueRef.current.slice(1);
+        setSpeedPending((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+        if (speedQueueRef.current.length > 0) await sleep(2000);
+      }
+    } finally {
+      speedWorkerRef.current = false;
+      // 队列跑空时把主库最终状态存一次
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      saveLibrary(MAIN_POOL_NAME, mainPoolRef.current).catch(() => undefined);
+    }
+  }
+
+  // ---- 精确复测：池子顶部 20 个（按延迟）跑 3 轮延迟，补抖动、丢包率 ----
+  const [preciseRetesting, setPreciseRetesting] = useState(false);
+  const handlePreciseRetest = async () => {
+    if (!agentBaseUrl || preciseRetesting) return;
+    const top = [...viewItems]
+      .filter((it) => it.latencyMs !== undefined)
+      .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999))
+      .slice(0, 20);
+    if (!top.length) { showToast('池子里没有可复测的 IP', 'info'); return; }
+    setPreciseRetesting(true);
+    let done = 0;
+    try {
+      for (const item of top) {
+        if (scanRunningRef.current) { showToast('扫描进行中，已停止复测', 'info'); break; }
+        try {
+          const res = await latencySingle(agentBaseUrl, {
+            host: item.ip, ip: item.ip, port: item.port, rounds: 3, timeoutMs: 3000,
+          });
+          if (res.ok) {
+            const updated: PoolItem = toPoolItem({
+              ...item,
+              latencyMs: res.latency ?? item.latencyMs,
+              latencies: res.latencies ?? item.latencies,
+              jitterMs: res.jitterMs,
+              lossPct: res.lossPct,
+            });
+            if (currentLibrary === MAIN_POOL_NAME) {
+              setMainPool((prev) => prev.map((it) =>
+                poolKey(it.ip, it.port) === poolKey(item.ip, item.port) ? updated : it,
+              ));
+            } else {
+              setCustomItems((prev) => prev.map((it) =>
+                poolKey(it.ip, it.port) === poolKey(item.ip, item.port) ? updated : it,
+              ));
+            }
+            done++;
+          }
+        } catch {
+          // 单个失败跳过
+        }
+        await sleep(500);
+      }
+      // 存库
+      if (currentLibrary === MAIN_POOL_NAME) {
+        await saveLibrary(MAIN_POOL_NAME, mainPoolRef.current).catch(() => undefined);
+      } else {
+        await saveLibrary(currentLibrary, customItems).catch(() => undefined);
+      }
+      showToast(`精确复测完成：${done}/${top.length} 个已更新`, 'success');
+    } finally {
+      setPreciseRetesting(false);
+    }
+  };
+
+  // ---- 勾选 ----
+  const handleToggleCheck = (item: PoolItem) => {
+    setChecked((prev) => {
+      const next = new Map(prev);
+      const key = poolKey(item.ip, item.port);
+      if (next.has(key)) next.delete(key);
+      else next.set(key, item);
+      return next;
+    });
+  };
+  const handleToggleCheckAll = (items: PoolItem[], checkedAll: boolean) => {
+    setChecked((prev) => {
+      const next = new Map(prev);
+      for (const it of items) {
+        const key = poolKey(it.ip, it.port);
+        if (checkedAll) next.set(key, it);
+        else next.delete(key);
+      }
+      return next;
+    });
+  };
+
+  // ---- 删除 ----
+  const handleDeleteItems = async (items: PoolItem[]) => {
+    const keys = new Set(items.map((it) => poolKey(it.ip, it.port)));
+    if (currentLibrary === MAIN_POOL_NAME) {
+      const next = mainPool.filter((it) => !keys.has(poolKey(it.ip, it.port)));
+      setMainPool(next);
+      await saveLibrary(MAIN_POOL_NAME, next).catch(() => showToast('保存失败', 'error'));
+    } else {
+      const next = customItems.filter((it) => !keys.has(poolKey(it.ip, it.port)));
+      setCustomItems(next);
+      await saveLibrary(currentLibrary, next).catch(() => showToast('保存失败', 'error'));
+    }
+    setChecked((prev) => {
+      const next = new Map(prev);
+      for (const k of keys) next.delete(k);
+      return next;
+    });
+    showToast(`已删除 ${items.length} 个 IP`, 'success');
+  };
+
+  // ---- 保存到自定库（复制，主库里还在） ----
+  const handleSaveToLibrary = async (items: PoolItem[], libName: string) => {
+    try {
+      const existing = await loadLibrary(libName);
+      const merged = mergePool(existing, items);
+      await saveLibrary(libName, merged);
+      if (libName === currentLibrary) setCustomItems(merged);
+      showToast(`已保存 ${items.length} 个 IP 到「${libName}」`, 'success');
+    } catch {
+      showToast('保存到自定库失败', 'error');
+    }
+  };
+
+  // ---- 库管理 ----
+  const handleCreateLibrary = async (name: string) => {
+    try {
+      await saveLibrary(name, []);
+      setLibraryNames((prev) => [...prev, name]);
+    } catch {
+      showToast('创建自定库失败', 'error');
+    }
+  };
+  const handleRenameLibrary = async (oldName: string, newName: string) => {
+    try {
+      const items = await loadLibrary(oldName);
+      await saveLibrary(newName, items);
+      await deleteLibrary(oldName);
+      setLibraryNames((prev) => prev.map((n) => (n === oldName ? newName : n)));
+      if (currentLibrary === oldName) {
+        setCurrentLibrary(newName);
+        setCustomItems(items);
+      }
+      showToast(`已改名「${oldName}」→「${newName}」`, 'success');
+    } catch {
+      showToast('改名失败', 'error');
+    }
+  };
+  const handleDeleteLibrary = async (name: string) => {
+    try {
+      await deleteLibrary(name);
+      setLibraryNames((prev) => prev.filter((n) => n !== name));
+      if (currentLibrary === name) {
+        setCurrentLibrary(MAIN_POOL_NAME);
+        setCustomItems([]);
+      }
+      showToast(`已删除自定库「${name}」`, 'success');
+    } catch {
+      showToast('删除自定库失败', 'error');
+    }
+  };
+
+  if (!authed) {
+    return <Login onLogin={() => setAuthed(true)} />;
+  }
+
+  return (
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-40 backdrop-blur bg-ios-gray/80 dark:bg-black/80 border-b border-black/5 dark:border-white/10">
+        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
+          <img src="/img/logo.svg" alt="Nexus-CFScan" className="w-8 h-8" />
+          <div className="flex-1 min-w-0">
+            <h1 className="font-bold text-base leading-tight">Nexus-CFScan <span className="text-xs font-medium text-gray-400">v2 · 优选池</span></h1>
+            <p className="text-xs text-gray-400 truncate">
+              {agentOnline
+                ? `本地代理已连接（${agentBaseUrl}${agentVersion ? ` · v${agentVersion}` : ''}）`
+                : '本地代理未连接：扫描、测速需要先启动本地代理（默认端口 13335）'}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="ios-btn-gray"
+            onClick={() => setDark(!dark)}
+            title={dark ? '切换到浅色' : '切换到深色'}
+          >
+            {dark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-5xl mx-auto px-4 py-5 space-y-5">
+        {poolLoading ? (
+          <div className="ios-card p-10 text-center text-sm text-gray-400">
+            <Gauge className="w-6 h-6 animate-pulse mx-auto mb-2" />
+            正在加载优选池…
+          </div>
+        ) : (
+          <PoolTable
+            items={viewItems}
+            libraryName={currentLibrary}
+            libraryNames={libraryNames}
+            onLibraryChange={handleLibraryChange}
+            onCreateLibrary={handleCreateLibrary}
+            onRenameLibrary={handleRenameLibrary}
+            onDeleteLibrary={handleDeleteLibrary}
+            checked={checked}
+            onToggleCheck={handleToggleCheck}
+            onToggleCheckAll={handleToggleCheckAll}
+            onDeleteItems={handleDeleteItems}
+            onSaveToLibrary={handleSaveToLibrary}
+            onFission={() => setFissionOpen(true)}
+            onPreciseRetest={handlePreciseRetest}
+            preciseRetesting={preciseRetesting}
+            scanRunning={scanRunning}
+            agentOnline={agentOnline}
+            speedPending={speedPending}
+            toast={showToast}
+          />
+        )}
+
+        <Discover
+          agentBaseUrl={agentBaseUrl}
+          agentOnline={agentOnline}
+          settings={settings}
+          onSettingsChange={handleSettingsChange}
+          onQualified={handleQualified}
+          onScanStateChange={setScanRunning}
+          toast={showToast}
+          blacklist={blacklist}
+          onBlacklistChange={handleBlacklistChange}
+        />
+
+        <SubList refreshKey={subRefreshKey} toast={showToast} />
+
+        <footer className="text-center text-xs text-gray-400 pt-2 pb-6">
+          Nexus-CFScan v2 · 优选池 + 流水线 · 扫描只测本地到 CF 边缘 · 订阅快照存于 KV（单包 500KB 上限）
+        </footer>
+      </main>
+
+      {fissionOpen && (
+        <FissionPanel
+          checked={checked}
+          onClose={() => setFissionOpen(false)}
+          onCreated={() => setSubRefreshKey((k) => k + 1)}
+          toast={showToast}
+        />
+      )}
+    </div>
+  );
+}
