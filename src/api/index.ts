@@ -331,7 +331,7 @@ export async function createSubBundle(name: string, formats: Record<string, stri
 /** 列出全部订阅包 */
 export async function listSubBundles(): Promise<SubBundle[]> {
   const data = await handleResponse<{ bundles: SubBundle[] }>(await authedFetch('/api/sub'));
-  return data.bundles || [];
+  return (data && data.bundles) || [];
 }
 
 /** 删除一个订阅包（删 KV 里的 sub:<id>） */

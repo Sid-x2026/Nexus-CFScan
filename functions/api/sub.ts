@@ -33,6 +33,48 @@ function isValidFormat(f: string): boolean {
   return ['v2ray', 'clash', 'sing-box', 'shadowrocket'].includes(f);
 }
 
+/** 把 KV 里的一条 sub: 记录归一化成 SubBundle；老格式（{format, content, createdAt}）转成单格式包；坏数据返回 null（跳过）。
+ *  旧前端存的是单格式快照（没有 formats 字段），v2 列表直接按包解析会拿到 formats 为空的对象，
+ *  前端 Object.keys(b.formats) 会抛错导致整页空白；这里在后端统一转掉。 */
+function normalizeBundle(id: string, raw: string): SubBundle | null {
+  let data: any;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!data || typeof data !== 'object') return null;
+  // v2 包：已有 formats
+  if (data.formats && typeof data.formats === 'object') {
+    const formats: Record<string, string> = {};
+    for (const [k, v] of Object.entries(data.formats)) {
+      if (typeof v === 'string' && v) formats[k] = v;
+    }
+    if (!Object.keys(formats).length) return null;
+    const size = typeof data.size === 'number'
+      ? data.size
+      : Object.values(formats).reduce((s, v) => s + v.length, 0);
+    return {
+      id: typeof data.id === 'string' && data.id ? data.id : id,
+      name: typeof data.name === 'string' && data.name ? data.name : `订阅-${new Date(data.createdAt || Date.now()).toLocaleDateString('zh-CN')}`,
+      createdAt: typeof data.createdAt === 'number' ? data.createdAt : Date.now(),
+      formats,
+      size,
+    };
+  }
+  // 老格式：{format, content, createdAt} → 转成单格式包
+  if (typeof data.content === 'string' && data.content && typeof data.format === 'string' && isValidFormat(data.format)) {
+    return {
+      id,
+      name: `订阅-${new Date(data.createdAt || Date.now()).toLocaleDateString('zh-CN')}`,
+      createdAt: typeof data.createdAt === 'number' ? data.createdAt : Date.now(),
+      formats: { [data.format]: data.content },
+      size: data.content.length,
+    };
+  }
+  return null;
+}
+
 export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -44,7 +86,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     const format = url.searchParams.get('format') || 'v2ray';
     const raw = await kv.get(`sub:${id}`);
     if (!raw) return bad('订阅不存在或已删除', 404);
-    const bundle = JSON.parse(raw) as SubBundle;
+    const bundle = normalizeBundle(id, raw);
+    if (!bundle) return bad('订阅不存在或已删除', 404);
     const content = bundle.formats[format];
     if (content === undefined) return bad('该订阅没有此格式', 404);
     return new Response(content, {
@@ -65,7 +108,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       for (const key of list.keys) {
         const raw = await kv.get(key.name);
         if (!raw) continue;
-        const b = JSON.parse(raw) as SubBundle;
+        const b = normalizeBundle(key.name.slice('sub:'.length), raw);
+        if (!b) continue;
         for (const format of Object.keys(b.formats)) {
           out.push({ id: b.id, format, createdAt: b.createdAt, size: b.size });
         }
@@ -78,7 +122,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     for (const key of list.keys) {
       const raw = await kv.get(key.name);
       if (!raw) continue;
-      bundles.push(JSON.parse(raw) as SubBundle);
+      const b = normalizeBundle(key.name.slice('sub:'.length), raw);
+      if (b) bundles.push(b);
     }
     bundles.sort((a, b) => b.createdAt - a.createdAt);
     return json({ bundles });

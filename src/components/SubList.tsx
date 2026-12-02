@@ -19,7 +19,8 @@ const FORMAT_LABELS: Record<string, string> = {
   shadowrocket: 'Shadowrocket',
 };
 
-function formatSize(bytes: number): string {
+function formatSize(bytes: number | undefined | null): string {
+  if (bytes === undefined || bytes === null) return '—';
   if (bytes < 1024) return `${bytes} B`;
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
@@ -124,9 +125,9 @@ export function SubList({ refreshKey, toast }: SubListProps) {
               <div key={b.id} className="border-b border-black/5 dark:border-white/5 last:border-b-0">
                 <div className="ios-row">
                   <button type="button" className="flex-1 text-left min-w-0" onClick={() => handleExpand(b)}>
-                    <div className="font-medium text-sm truncate">{b.name}</div>
+                    <div className="font-medium text-sm truncate">{b.name || '未命名订阅'}</div>
                     <div className="text-xs text-gray-400 mt-0.5">
-                      {new Date(b.createdAt).toLocaleString('zh-CN')} · {formatSize(b.size)} · {Object.keys(b.formats).length} 个客户端
+                      {new Date(b.createdAt).toLocaleString('zh-CN')} · {formatSize(b.size)} · {Object.keys(b.formats || {}).length} 个客户端
                     </div>
                   </button>
                   <button type="button" className="ios-btn-text" onClick={() => handleExpand(b)}>
@@ -138,7 +139,7 @@ export function SubList({ refreshKey, toast }: SubListProps) {
                 </div>
                 {expanded && (
                   <div className="px-4 pb-4 space-y-3">
-                    {Object.keys(b.formats).map((format) => {
+                    {Object.keys(b.formats || {}).map((format) => {
                       const url = `${origin}/api/sub?id=${b.id}&format=${format}`;
                       const qrKey = `${b.id}:${format}`;
                       return (
