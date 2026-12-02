@@ -210,6 +210,8 @@ export function Discover(props: DiscoverProps) {
     : source === 'cm'
       ? totalIps(selectedCmCidrs)
       : 0;
+  const curSegments = source === 'cf' ? cfSegments : cmSegments;
+  const allSegsSelected = curSegments.length > 0 && curSegments.every((s) => s.selected);
 
   // ---- 同步最新 IP 段 ----
   const handleSync = async () => {
@@ -600,10 +602,22 @@ export function Discover(props: DiscoverProps) {
               <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">
                 IP 段库（{SOURCE_LABELS[source]}）
               </h3>
-              <button type="button" className="ios-btn-text" onClick={handleSync} disabled={syncing}>
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                {syncing ? '同步中…' : '同步最新 IP 段'}
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button" className="ios-btn-text"
+                  disabled={segmentsLoading || curSegments.length === 0}
+                  onClick={() => {
+                    const setSegs = source === 'cf' ? setCfSegments : setCmSegments;
+                    setSegs(curSegments.map((x) => ({ ...x, selected: !allSegsSelected })));
+                  }}
+                >
+                  {allSegsSelected ? '取消全选' : '全选'}
+                </button>
+                <button type="button" className="ios-btn-text" onClick={handleSync} disabled={syncing}>
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                  {syncing ? '同步中…' : '同步最新 IP 段'}
+                </button>
+              </div>
             </div>
             {segmentsLoading ? (
               <p className="text-xs text-gray-400">正在加载 IP 段…</p>
@@ -730,46 +744,51 @@ export function Discover(props: DiscoverProps) {
             <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">高级设置</h3>
           </div>
 
-          {/* 线程 / 端口 / 批间隔 */}
-          <div className="ios-row">
-            <span className="text-sm flex-1">线程数</span>
-            <input
-              type="number" min={1} max={100} value={threads}
-              onChange={(e) => setThreads(Math.max(1, Math.min(100, parseInt(e.target.value, 10) || 32)))}
-              className="ios-input-sm w-20 text-center"
-            />
-          </div>
-          <div className="ios-row">
-            <span className="text-sm flex-1">端口</span>
-            <div className="ios-segmented">
-              <button type="button" aria-pressed={portMode === 'random'} onClick={() => setPortMode('random')}>随机</button>
-              {CF_PORTS.map((p) => (
-                <button key={p} type="button" aria-pressed={portMode === p} onClick={() => setPortMode(p)}>{p}</button>
-              ))}
+          {/* 线程数 + 批间隔（一排两个） */}
+          <div className="ios-row flex-wrap">
+            <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+              <span className="text-sm shrink-0">线程数</span>
+              <input
+                type="number" min={1} max={100} value={threads}
+                onChange={(e) => setThreads(Math.max(1, Math.min(100, parseInt(e.target.value, 10) || 32)))}
+                className="ios-input-sm w-20 text-center"
+              />
+            </div>
+            <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+              <span className="text-sm shrink-0">批间隔</span>
+              <div className="ios-segmented">
+                {[30, 60, 120].map((s) => (
+                  <button
+                    key={s} type="button"
+                    aria-pressed={settings.batchIntervalSec === s}
+                    onClick={() => onSettingsChange({ ...settings, batchIntervalSec: s })}
+                  >
+                    {s} 秒
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
-          <div className="ios-row">
-            <span className="text-sm flex-1">批间隔</span>
-            <div className="ios-segmented">
-              {[30, 60, 120].map((s) => (
-                <button
-                  key={s} type="button"
-                  aria-pressed={settings.batchIntervalSec === s}
-                  onClick={() => onSettingsChange({ ...settings, batchIntervalSec: s })}
-                >
-                  {s} 秒
-                </button>
-              ))}
+          {/* 端口 + 探针域名（一排两个） */}
+          <div className="ios-row flex-wrap">
+            <div className="flex items-center gap-2 flex-1 min-w-[380px]">
+              <span className="text-sm shrink-0">端口</span>
+              <div className="ios-segmented">
+                <button type="button" aria-pressed={portMode === 'random'} onClick={() => setPortMode('random')}>随机</button>
+                {CF_PORTS.map((p) => (
+                  <button key={p} type="button" aria-pressed={portMode === p} onClick={() => setPortMode(p)}>{p}</button>
+                ))}
+              </div>
             </div>
-          </div>
-          <div className="ios-row">
-            <span className="text-sm flex-1">探针域名</span>
-            <input
-              type="text" value={settings.probeHost}
-              onChange={(e) => onSettingsChange({ ...settings, probeHost: e.target.value })}
-              placeholder="如 jpagxr.sidns.xyz"
-              className="ios-input-sm w-56"
-            />
+            <div className="flex items-center gap-2 flex-1 min-w-[220px]">
+              <span className="text-sm shrink-0">探针域名</span>
+              <input
+                type="text" value={settings.probeHost}
+                onChange={(e) => onSettingsChange({ ...settings, probeHost: e.target.value })}
+                placeholder="如 jpagxr.sidns.xyz"
+                className="ios-input-sm flex-1 min-w-0"
+              />
+            </div>
           </div>
           <p className="px-4 pb-3 text-xs text-gray-400">全局设置：首轮探针用它当 SNI 握手，换节点、换域名时改这里。</p>
 
