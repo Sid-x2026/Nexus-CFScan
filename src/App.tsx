@@ -406,12 +406,16 @@ export default function App() {
   };
   const handleToggleCheckAll = (items: PoolItem[], checkedAll: boolean) => {
     setChecked((prev) => {
-      const next = new Map(prev);
-      for (const it of items) {
-        const key = poolKey(it.ip, it.port);
-        if (checkedAll) next.set(key, it);
-        else next.delete(key);
+      if (checkedAll) {
+        // 全选 = 只选当前库+当前筛选这批，之前在其它库/筛选里勾的不要带上
+        // （隐藏的不算；否则上面「未知 21 个」，这里却显示 45 个）。
+        // 单个勾选仍是累加的，跨库裂变靠单个勾选来攒。
+        const next = new Map<string, PoolItem>();
+        for (const it of items) next.set(poolKey(it.ip, it.port), it);
+        return next;
       }
+      const next = new Map(prev);
+      for (const it of items) next.delete(poolKey(it.ip, it.port));
       return next;
     });
   };
