@@ -1,9 +1,9 @@
 // Nexus-CFScan v2 优选池（主界面）
 // 一张表：IP、机房、延迟、速度、抖动、丢包率、综合评级；每 IP 只有裂变、删除两个操作。
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Trash2, Split, Plus, Gauge, ChevronDown, ChevronUp, Pencil, X, Zap,
+  Trash2, Split, Plus, Gauge, ChevronDown, ChevronUp, Pencil, X, Zap, Copy,
 } from 'lucide-react';
 import {
   MAIN_POOL_NAME, groupPoolByCountry, filterPool,
@@ -25,9 +25,11 @@ interface PoolTableProps {
   onToggleCheckAll: (items: PoolItem[], checked: boolean) => void;
   onDeleteItems: (items: PoolItem[]) => void;
   onSaveToLibrary: (items: PoolItem[], libName: string) => void;
+  onTransferToLibrary: (items: PoolItem[], libName: string) => void;
   onFission: () => void;
   onPreciseRetest: () => void;
   preciseRetesting: boolean;
+  onBatchSpeedTest: () => void;
   scanRunning: boolean;
   agentOnline: boolean;
   speedPending: Set<string>;
@@ -41,21 +43,28 @@ export function PoolTable(props: PoolTableProps) {
     items, libraryName, libraryNames, onLibraryChange,
     onCreateLibrary, onRenameLibrary, onDeleteLibrary,
     checked, onToggleCheck, onToggleCheckAll, onDeleteItems,
-    onSaveToLibrary, onFission, onPreciseRetest, preciseRetesting,
+    onSaveToLibrary, onTransferToLibrary, onFission, onPreciseRetest, preciseRetesting,
+    onBatchSpeedTest,
     scanRunning, agentOnline, speedPending, toast,
   } = props;
 
   const [country, setCountry] = useState('');
   const [maxLatency, setMaxLatency] = useState('');
   const [minRating, setMinRating] = useState<number | undefined>(undefined);
+  const [minSpeed, setMinSpeed] = useState<number | undefined>(undefined);
   const [sortKey, setSortKey] = useState<SortKey>('rating');
   const [managingLibs, setManagingLibs] = useState(false);
   const [newLibName, setNewLibName] = useState('');
   const [saveTargetLib, setSaveTargetLib] = useState('');
+  const [transferTargetLib, setTransferTargetLib] = useState('');
   const [renamingLib, setRenamingLib] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 25;
 
   const customLibs = libraryNames.filter((n) => n !== MAIN_POOL_NAME);
+  // 转移目标：只列自定库，排除当前库
+  const transferLibs = customLibs.filter((n) => n !== libraryName);
   const countryGroups = useMemo(() => groupPoolByCountry(items), [items]);
 
   const filtered = useMemo(() => {
@@ -63,16 +72,25 @@ export function PoolTable(props: PoolTableProps) {
       country: country || undefined,
       maxLatency: maxLatency ? parseInt(maxLatency, 10) : undefined,
       minRating,
+      minSpeedMbps: minSpeed,
     });
     const sorted = [...f];
     if (sortKey === 'rating') sorted.sort((a, b) => b.rating - a.rating);
     if (sortKey === 'latency') sorted.sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999));
     if (sortKey === 'speed') sorted.sort((a, b) => (b.speedMbps ?? -1) - (a.speedMbps ?? -1));
     return sorted;
-  }, [items, country, maxLatency, minRating, sortKey]);
+  }, [items, country, maxLatency, minRating, minSpeed, sortKey]);
 
   const checkedInView = filtered.filter((it) => checked.has(poolKey(it.ip, it.port)));
   const allChecked = filtered.length > 0 && checkedInView.length === filtered.length;
+
+  // 分页：筛选条件或切换库时回到第 1 页
+  useEffect(() => {
+    setPage(1);
+  }, [country, maxLatency, minRating, minSpeed, sortKey, libraryName]);
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageItems = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
   const fmt = (v: number | undefined, suffix: string) =>
     v === undefined ? '—' : `${v}${suffix}`;
@@ -101,6 +119,41 @@ export function PoolTable(props: PoolTableProps) {
     if (!checkedInView.length) { toast('请先勾选本库要删除的 IP', 'info'); return; }
     if (!window.confirm(`确定从「${libraryName}」删除这 ${checkedInView.length} 个 IP 吗？`)) return;
     onDeleteItems(checkedInView);
+  };
+
+  // 转移到自定库（移动）：只对当前筛选后可见的已勾选 IP 操作
+  const handleTransfer = () => {
+    if (transferLibs.length === 0) { toast('请先新建一个自定库', 'info'); return; }
+    if (!checkedInView.length) { toast('请先勾选要转移的 IP', 'info'); return; }
+    if (!transferTargetLib) { toast('请先选择目标自定库', 'info'); return; }
+    if (!window.confirm(`确定把这 ${checkedInView.length} 个 IP 转移到「${transferTargetLib}」吗？目标库里相同 IP 会被覆盖，源库里会删除。`)) return;
+    onTransferToLibrary(checkedInView, transferTargetLib);
+  };
+
+  // 一键复制勾选 IP：只复制当前筛选后可见的已勾选 IP，每行一个 IP:port
+  const handleCopySelected = async () => {
+    if (!checkedInView.length) { toast('请先勾选要复制的 IP', 'info'); return; }
+    const text = checkedInView.map((it) => poolKey(it.ip, it.port)).join('\n');
+    const done = () => toast(`已复制 ${checkedInView.length} 个 IP`, 'success');
+    try {
+      await navigator.clipboard.writeText(text);
+      done();
+    } catch {
+      // 兜底：textarea + execCommand
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        done();
+      } catch {
+        toast('复制失败，请手动复制', 'error');
+      }
+      document.body.removeChild(ta);
+    }
   };
 
   return (
@@ -138,7 +191,7 @@ export function PoolTable(props: PoolTableProps) {
             ? '主库，固定不变（库名不能改、不能删），只能对里面的 IP 做裂变、删除。'
             : '自定库：好 IP 单独保存（复制，主库里还在）。可改名、可删。'}
           {speedPending.size > 0 && (
-            <span className="text-ios-blue"> · 自动测速进行中（{speedPending.size} 个待测）</span>
+            <span className="text-ios-blue"> · 测速进行中（{speedPending.size} 个待测）</span>
           )}
         </p>
       </div>
@@ -268,6 +321,24 @@ export function PoolTable(props: PoolTableProps) {
             </button>
           ))}
         </div>
+        <span className="text-xs text-gray-500">速度 ≥</span>
+        <div className="ios-segmented">
+          {[
+            { label: '不限', v: undefined },
+            { label: '1', v: 1 },
+            { label: '5', v: 5 },
+            { label: '10', v: 10 },
+            { label: '20', v: 20 },
+          ].map((o) => (
+            <button
+              key={o.label} type="button"
+              aria-pressed={minSpeed === o.v}
+              onClick={() => setMinSpeed(o.v)}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
         <span className="text-xs text-gray-500 ml-auto">排序</span>
         <div className="ios-segmented">
           {([
@@ -308,7 +379,23 @@ export function PoolTable(props: PoolTableProps) {
             disabled={preciseRetesting || scanRunning || !agentOnline}
             title="对池子顶部 20 个（按延迟）跑 3 轮延迟复测，补抖动、丢包率，评级更准"
           >
-            <Gauge className="w-4 h-4" /> {preciseRetesting ? '复测中…' : '精确复测'}
+            <Gauge className="w-4 h-4" /> {preciseRetesting ? '复测中…' : '延迟复测'}
+          </button>
+          <button
+            type="button" className="ios-btn-gray"
+            onClick={onBatchSpeedTest}
+            disabled={speedPending.size > 0 || scanRunning || !agentOnline}
+            title="对池子顶部 20 个（按延迟）批量测速（下载速度），顺序跑"
+          >
+            <Zap className="w-4 h-4" /> {speedPending.size > 0 ? '测速中…' : '测速'}
+          </button>
+          <button
+            type="button" className="ios-btn-gray"
+            onClick={handleCopySelected}
+            disabled={checkedInView.length === 0}
+            title="复制当前筛选后已勾选的 IP，每行一个 IP:port"
+          >
+            <Copy className="w-4 h-4" /> 复制
           </button>
           <button type="button" className="ios-btn-danger" onClick={handleDeleteSelected} disabled={checked.size === 0}>
             <Trash2 className="w-4 h-4" /> 删除
@@ -336,6 +423,25 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
+      {/* 转移到自定库（移动：目标库同 IP 覆盖，源库删除） */}
+      <div className="px-4 pb-3 flex items-center gap-2">
+        <span className="text-xs text-gray-500">转移到自定库：</span>
+        <select
+          value={transferTargetLib}
+          onChange={(e) => setTransferTargetLib(e.target.value)}
+          className="ios-input-sm"
+        >
+          <option value="">选择自定库</option>
+          {transferLibs.map((n) => (
+            <option key={n} value={n}>{n}</option>
+          ))}
+        </select>
+        <button type="button" className="ios-btn-gray" onClick={handleTransfer}>
+          转移已选
+        </button>
+        <span className="text-xs text-gray-400">移动：目标库同 IP 覆盖，源库删除</span>
+      </div>
+
       {/* 表格 */}
       <div className="overflow-x-auto border-t border-black/5 dark:border-white/10">
         {filtered.length === 0 ? (
@@ -360,7 +466,7 @@ export function PoolTable(props: PoolTableProps) {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((it) => {
+              {pageItems.map((it) => {
                 const key = poolKey(it.ip, it.port);
                 const isChecked = checked.has(key);
                 const pending = speedPending.has(key);
@@ -426,6 +532,26 @@ export function PoolTable(props: PoolTableProps) {
           </table>
         )}
       </div>
+      {/* 分页：一页 25 个 */}
+      {totalPages > 1 && (
+        <div className="px-4 py-2.5 flex items-center justify-center gap-2 border-t border-black/5 dark:border-white/10">
+          <button
+            type="button" className="ios-btn-gray !py-1 !px-3"
+            disabled={safePage <= 1}
+            onClick={() => setPage(safePage - 1)}
+          >
+            上一页
+          </button>
+          <span className="text-xs text-gray-500">第 {safePage} / 共 {totalPages} 页</span>
+          <button
+            type="button" className="ios-btn-gray !py-1 !px-3"
+            disabled={safePage >= totalPages}
+            onClick={() => setPage(safePage + 1)}
+          >
+            下一页
+          </button>
+        </div>
+      )}
       <div className="px-4 py-2.5 text-xs text-gray-400 border-t border-black/5 dark:border-white/10">
         共 {items.length} 个 IP{filtered.length !== items.length && `，筛选后 ${filtered.length} 个`} · 评级 = 延迟 40% + 速度 30% + 抖动 20% + 丢包 10%，越高越好
       </div>

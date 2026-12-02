@@ -55,18 +55,23 @@ export default function App() {
   const [fissionOpen, setFissionOpen] = useState(false);
   const [subRefreshKey, setSubRefreshKey] = useState(0);
 
-  // 自动测速队列
+  // 手动测速队列
   const [speedPending, setSpeedPending] = useState<Set<string>>(new Set());
   const speedQueueRef = useRef<PoolItem[]>([]);
   const speedWorkerRef = useRef(false);
   const scanRunningRef = useRef(false);
   const agentBaseUrlRef = useRef<string | null>(null);
   const mainPoolRef = useRef<PoolItem[]>([]);
+  const customItemsRef = useRef<PoolItem[]>([]);
+  const currentLibraryRef = useRef<string>(MAIN_POOL_NAME);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveCustomTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   scanRunningRef.current = scanRunning;
   agentBaseUrlRef.current = agentBaseUrl;
   mainPoolRef.current = mainPool;
+  customItemsRef.current = customItems;
+  currentLibraryRef.current = currentLibrary;
 
   const viewItems = currentLibrary === MAIN_POOL_NAME ? mainPool : customItems;
 
@@ -109,9 +114,6 @@ export default function App() {
       const [names, pool] = await Promise.all([loadLibraryNames(), loadLibrary(MAIN_POOL_NAME)]);
       setLibraryNames(names);
       setMainPool(pool);
-      // 主库里缺速度的，补进自动测速队列（最多 30 个）
-      const missing = pool.filter((it) => it.speedMbps === undefined).slice(0, 30);
-      if (missing.length) enqueueSpeedTests(missing);
     } catch {
       showToast('优选池加载失败', 'error');
     } finally {
@@ -158,22 +160,27 @@ export default function App() {
     }, 5000);
   }, [showToast]);
 
-  // ---- 新扫到的合格 IP 进优选池 ----
+  // ---- 当前自定库保存（防抖，测速更新自定库里的 IP 时用） ----
+  const saveCustomSoon = useCallback(() => {
+    const name = currentLibraryRef.current;
+    if (name === MAIN_POOL_NAME) return;
+    if (saveCustomTimerRef.current) clearTimeout(saveCustomTimerRef.current);
+    saveCustomTimerRef.current = setTimeout(() => {
+      saveLibrary(name, customItemsRef.current).catch(() => {
+        showToast('自定库保存失败', 'error');
+      });
+    }, 5000);
+  }, [showToast]);
+
+  // ---- 新扫到的合格 IP 进优选池（只进池，不自动测速，测速手动点） ----
   const handleQualified = useCallback((results: ScanResult[], segTag: string) => {
     const incoming = results.map((r) => ({ ...r, segTag: r.segTag || segTag }));
-    setMainPool((prev) => {
-      const merged = mergePool(prev, incoming);
-      // 新进来的（之前不在池子里、且没速度的）进自动测速队列
-      const prevKeys = new Set(prev.map((it) => poolKey(it.ip, it.port)));
-      const fresh = merged.filter((it) => !prevKeys.has(poolKey(it.ip, it.port)) && it.speedMbps === undefined);
-      if (fresh.length) enqueueSpeedTests(fresh);
-      return merged;
-    });
+    setMainPool((prev) => mergePool(prev, incoming));
     saveMainPoolSoon();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saveMainPoolSoon]);
 
-  // ---- 自动测速队列（顺序后台跑，探针→延迟→速度；扫描进行中时暂停） ----
+  // ---- 手动测速队列（顺序后台跑，间隔 2 秒；扫描进行中时暂停） ----
   function enqueueSpeedTests(items: PoolItem[]) {
     const queue = speedQueueRef.current;
     const queuedKeys = new Set(queue.map((it) => poolKey(it.ip, it.port)));
@@ -212,10 +219,14 @@ export default function App() {
           });
           consecutiveFailures = 0;
           if (res.ok && res.speedMbps !== undefined) {
-            setMainPool((prev) => prev.map((it) =>
+            // 主库和自定库都按 key 更新（同一 IP 可能同时在两个库里）
+            const applySpeed = (prev: PoolItem[]) => prev.map((it) =>
               poolKey(it.ip, it.port) === key ? toPoolItem({ ...it, speedMbps: res.speedMbps }) : it,
-            ));
+            );
+            setMainPool(applySpeed);
+            setCustomItems(applySpeed);
             saveMainPoolSoon();
+            saveCustomSoon();
           }
         } catch (e) {
           consecutiveFailures++;
@@ -226,7 +237,7 @@ export default function App() {
             continue;
           }
           if (consecutiveFailures >= 3) {
-            showToast('自动测速连续失败，已暂停（可能本地代理断开）', 'error');
+            showToast('测速连续失败，已暂停（可能本地代理断开）', 'error');
             speedQueueRef.current = [];
             setSpeedPending(new Set());
             break;
@@ -243,9 +254,14 @@ export default function App() {
       }
     } finally {
       speedWorkerRef.current = false;
-      // 队列跑空时把主库最终状态存一次
+      // 队列跑空时把库最终状态存一次
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveLibrary(MAIN_POOL_NAME, mainPoolRef.current).catch(() => undefined);
+      if (saveCustomTimerRef.current) clearTimeout(saveCustomTimerRef.current);
+      const lib = currentLibraryRef.current;
+      if (lib !== MAIN_POOL_NAME) {
+        saveLibrary(lib, customItemsRef.current).catch(() => undefined);
+      }
     }
   }
 
@@ -303,6 +319,19 @@ export default function App() {
     }
   };
 
+  // ---- 批量测速：池子顶部 20 个（按延迟）手动测速，复用测速队列顺序跑 ----
+  const handleBatchSpeedTest = () => {
+    if (!agentBaseUrl) { showToast('本地代理未连接', 'error'); return; }
+    if (speedPending.size > 0) return;
+    const top = [...viewItems]
+      .filter((it) => it.latencyMs !== undefined)
+      .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999))
+      .slice(0, 20);
+    if (!top.length) { showToast('池子里没有可测速的 IP', 'info'); return; }
+    enqueueSpeedTests(top);
+    showToast(`已加入测速队列：${top.length} 个`, 'success');
+  };
+
   // ---- 勾选 ----
   const handleToggleCheck = (item: PoolItem) => {
     setChecked((prev) => {
@@ -355,6 +384,35 @@ export default function App() {
       showToast(`已保存 ${items.length} 个 IP 到「${libName}」`, 'success');
     } catch {
       showToast('保存到自定库失败', 'error');
+    }
+  };
+
+  // ---- 转移到自定库（移动：目标库里相同 IP:端口覆盖，源库里删除） ----
+  const handleTransferToLibrary = async (items: PoolItem[], libName: string) => {
+    try {
+      const existing = await loadLibrary(libName);
+      const merged = mergePool(existing, items);
+      await saveLibrary(libName, merged);
+      if (libName === currentLibrary) setCustomItems(merged);
+      // 从源库删除这些 IP
+      const keys = new Set(items.map((it) => poolKey(it.ip, it.port)));
+      if (currentLibrary === MAIN_POOL_NAME) {
+        const next = mainPool.filter((it) => !keys.has(poolKey(it.ip, it.port)));
+        setMainPool(next);
+        await saveLibrary(MAIN_POOL_NAME, next).catch(() => showToast('保存失败', 'error'));
+      } else {
+        const next = customItems.filter((it) => !keys.has(poolKey(it.ip, it.port)));
+        setCustomItems(next);
+        await saveLibrary(currentLibrary, next).catch(() => showToast('保存失败', 'error'));
+      }
+      setChecked((prev) => {
+        const next = new Map(prev);
+        for (const k of keys) next.delete(k);
+        return next;
+      });
+      showToast(`已转移 ${items.length} 个 IP 到「${libName}」`, 'success');
+    } catch {
+      showToast('转移失败', 'error');
     }
   };
 
@@ -456,9 +514,11 @@ export default function App() {
             onToggleCheckAll={handleToggleCheckAll}
             onDeleteItems={handleDeleteItems}
             onSaveToLibrary={handleSaveToLibrary}
+            onTransferToLibrary={handleTransferToLibrary}
             onFission={() => setFissionOpen(true)}
             onPreciseRetest={handlePreciseRetest}
             preciseRetesting={preciseRetesting}
+            onBatchSpeedTest={handleBatchSpeedTest}
             scanRunning={scanRunning}
             agentOnline={agentOnline}
             speedPending={speedPending}

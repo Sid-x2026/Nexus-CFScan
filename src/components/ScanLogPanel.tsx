@@ -10,9 +10,11 @@ interface ScanLogPanelProps {
   agentBaseUrl: string | null;
   /** 扫描进行中时保持轮询 */
   active: boolean;
+  /** 嵌在主卡片里时不套 ios-card，避免卡片套卡片 */
+  embedded?: boolean;
 }
 
-export function ScanLogPanel({ agentBaseUrl, active }: ScanLogPanelProps) {
+export function ScanLogPanel({ agentBaseUrl, active, embedded }: ScanLogPanelProps) {
   const [lines, setLines] = useState<AgentLogLine[]>([]);
   const [unavailable, setUnavailable] = useState(false);
   const [open, setOpen] = useState(true);
@@ -61,7 +63,7 @@ export function ScanLogPanel({ agentBaseUrl, active }: ScanLogPanelProps) {
   };
 
   return (
-    <div className="ios-card overflow-hidden">
+    <div className={embedded ? 'mt-4 rounded-ios-sm border border-black/5 dark:border-white/10 overflow-hidden' : 'ios-card overflow-hidden'}>
       <button
         type="button"
         onClick={() => setOpen(!open)}
@@ -92,7 +94,7 @@ export function ScanLogPanel({ agentBaseUrl, active }: ScanLogPanelProps) {
             <div
               ref={boxRef}
               onScroll={onScroll}
-              className="max-h-64 overflow-y-auto px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5"
+              className="h-[400px] overflow-y-auto px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5"
             >
               {lines.map((l, i) => (
                 <div key={i} className="flex gap-2 whitespace-pre-wrap break-words">

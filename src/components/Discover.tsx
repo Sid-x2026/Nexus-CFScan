@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Radar, ChevronDown, ChevronUp, RefreshCw, Square, Globe, Upload,
-  Save, Download, Trash2, ShieldCheck, Loader2, Search,
+  Save, Download, Trash2, ShieldCheck, Loader2, Search, Pause, Play,
 } from 'lucide-react';
 import {
   CF_CIDR_LIST, CM_CIDR_URL, COLO_ORDER, ASIAN_COLOS, CF_PORTS,
@@ -135,6 +135,8 @@ export function Discover(props: DiscoverProps) {
   const [scanStats, setScanStats] = useState<{ total: number; filtered: number; willScan: number } | null>(null);
   const [zeroResult, setZeroResult] = useState<{ segTag: string } | null>(null);
   const stopRef = useRef(false);
+  const [scanPaused, setScanPaused] = useState(false);
+  const pausedRef = useRef(false);
   const blacklistRef = useRef(blacklist);
   blacklistRef.current = blacklist;
 
@@ -385,10 +387,17 @@ export function Discover(props: DiscoverProps) {
     setScanQualified(0);
     setScanSegTag(segTag);
     stopRef.current = false;
+    pausedRef.current = false;
+    setScanPaused(false);
     let totalQualified = 0;
     let scannedSoFar = 0;
     try {
       for (let i = 0; i < batches.length; i++) {
+        if (stopRef.current) break;
+        // 暂停时等待（当前批跑完再停，批内不暂停）
+        while (pausedRef.current && !stopRef.current) {
+          await sleep(500);
+        }
         if (stopRef.current) break;
         const batchIps = batches[i];
         const targets = batchIps.map((raw) => {
@@ -451,7 +460,13 @@ export function Discover(props: DiscoverProps) {
         }
         if (stopRef.current) break;
         if (i < batches.length - 1) {
-          await sleep(settings.batchIntervalSec * 1000);
+          // 批间隔等待（暂停时倒计时停住）
+          let waited = 0;
+          const total = settings.batchIntervalSec * 1000;
+          while (waited < total && !stopRef.current) {
+            await sleep(500);
+            if (!pausedRef.current) waited += 500;
+          }
           if (stopRef.current) break;
         }
       }
@@ -460,6 +475,8 @@ export function Discover(props: DiscoverProps) {
     } finally {
       setScanRunning(false);
       onScanStateChange(false);
+      pausedRef.current = false;
+      setScanPaused(false);
       if (totalQualified === 0 && !stopRef.current) {
         setZeroResult({ segTag });
       } else if (totalQualified > 0) {
@@ -475,6 +492,12 @@ export function Discover(props: DiscoverProps) {
     }
   };
 
+  const handlePauseToggle = () => {
+    const next = !pausedRef.current;
+    pausedRef.current = next;
+    setScanPaused(next);
+  };
+
   // ---- 黑名单导出 / 清空 ----
   const handleExportBlacklist = (country?: string) => {
     const text = exportBlacklistText(blacklist, country);
@@ -487,6 +510,15 @@ export function Discover(props: DiscoverProps) {
 
   const blGroups = groupBlacklistByCountry(blacklist);
   const blCount = blacklistCount(blacklist);
+
+  // 扫描进度百分比：优先用已扫 / 本次将扫，拿不到时退回批数
+  const scanProgressPct = scanRunning
+    ? scanStats && scanStats.willScan > 0
+      ? Math.min(100, Math.round((scanScanned / scanStats.willScan) * 100))
+      : scanTotalBatches > 0
+        ? Math.min(100, Math.round((scanBatch / scanTotalBatches) * 100))
+        : 0
+    : 0;
 
   const toggleColo = (colo: string) => {
     setColos((prev) => (prev.includes(colo) ? prev.filter((c) => c !== colo) : [...prev, colo]));
@@ -581,6 +613,12 @@ export function Discover(props: DiscoverProps) {
               </>
             )}
           </button>
+          {scanRunning && (
+            <button type="button" className="ios-btn-gray" onClick={handlePauseToggle}>
+              {scanPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+              {scanPaused ? '继续' : '暂停'}
+            </button>
+          )}
           {scanRunning && (
             <button type="button" className="ios-btn-danger" onClick={handleStop}>
               <Square className="w-4 h-4" /> 停止
@@ -724,6 +762,11 @@ export function Discover(props: DiscoverProps) {
           </div>
         )}
 
+        {/* 扫描日志（平时隐藏，扫描时才在黑名单上方出现） */}
+        {scanRunning && (
+          <ScanLogPanel agentBaseUrl={agentBaseUrl} active={scanRunning} embedded />
+        )}
+
         {/* 黑名单（放主卡片，不藏进更多） */}
         <div className="mt-4">
           <div className="flex items-center justify-between mb-2">
@@ -775,10 +818,22 @@ export function Discover(props: DiscoverProps) {
               </div>
             )}
             {scanRunning && (
-              <div className="text-sm text-gray-600 dark:text-gray-300">
-                第 {scanBatch}/{scanTotalBatches} 批 · 已扫 {scanScanned} 个 · 合格 {scanQualified} 个
-                {scanSegTag && <span className="text-gray-400"> · {scanSegTag}</span>}
-              </div>
+              <>
+                <div className="text-sm text-gray-600 dark:text-gray-300">
+                  第 {scanBatch}/{scanTotalBatches} 批 · 已扫 {scanScanned} 个 · 合格 {scanQualified} 个
+                  {scanSegTag && <span className="text-gray-400"> · {scanSegTag}</span>}
+                  {scanPaused && <span className="text-ios-orange"> · 已暂停</span>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="h-2 flex-1 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-ios-blue transition-all duration-500"
+                      style={{ width: `${scanProgressPct}%` }}
+                    />
+                  </div>
+                  <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0 w-9 text-right">{scanProgressPct}%</span>
+                </div>
+              </>
             )}
             {!scanRunning && scanStats && scanQualified > 0 && (
               <div className="text-sm text-gray-600 dark:text-gray-300">
@@ -928,9 +983,6 @@ export function Discover(props: DiscoverProps) {
 
         </div>
       )}
-
-      {/* 扫描日志 */}
-      <ScanLogPanel agentBaseUrl={agentBaseUrl} active={scanRunning} />
     </section>
   );
 }

@@ -106,11 +106,12 @@ export function groupPoolByCountry(items: PoolItem[]): { country: string; count:
   return out;
 }
 
-/** 池子筛选：国家 + 延迟上限 + 评级下限 */
+/** 池子筛选：国家 + 延迟上限 + 评级下限 + 速度下限 */
 export interface PoolFilter {
   country?: string; // 空 = 全部
   maxLatency?: number; // 空 = 不限
   minRating?: number; // 空 = 不限
+  minSpeedMbps?: number; // 空 = 不限；有下限时只留测过速且达标的
 }
 
 export function filterPool(items: PoolItem[], f: PoolFilter): PoolItem[] {
@@ -118,6 +119,7 @@ export function filterPool(items: PoolItem[], f: PoolFilter): PoolItem[] {
     if (f.country && it.country !== f.country) return false;
     if (f.maxLatency !== undefined && (it.latencyMs === undefined || it.latencyMs > f.maxLatency)) return false;
     if (f.minRating !== undefined && it.rating < f.minRating) return false;
+    if (f.minSpeedMbps !== undefined && (it.speedMbps === undefined || it.speedMbps < f.minSpeedMbps)) return false;
     return true;
   });
 }
