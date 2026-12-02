@@ -654,6 +654,76 @@ export function Discover(props: DiscoverProps) {
           </div>
         )}
 
+        {/* 域名源（输入框放主卡片，黑名单上方） */}
+        {source === 'domain' && (
+          <div className="mt-4">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">
+                域名列表（每行一个）
+              </h3>
+              <button type="button" className="ios-btn-text" onClick={handleLoadDomains} disabled={domainLoading}>
+                <Globe className="w-3.5 h-3.5" />
+                {domainLoading ? '导入中…' : '导入 cmliu 域名列表'}
+              </button>
+            </div>
+            <textarea
+              value={domainText}
+              onChange={(e) => setDomainText(e.target.value)}
+              rows={4}
+              placeholder="如 jpagxr.sidns.xyz"
+              className="ios-input resize-y font-mono text-xs"
+            />
+            <p className="text-xs text-gray-400 mt-1">每域名解析 3 次取可用 IP，端口随机。</p>
+          </div>
+        )}
+
+        {/* 第三方源（输入框放主卡片，黑名单上方） */}
+        {source === 'third' && (
+          <div className="mt-4">
+            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide mb-2">
+              自定义 IP 源（URL 和 IP 混贴，自动分辨）
+            </h3>
+            <textarea
+              value={thirdText}
+              onChange={(e) => setThirdText(e.target.value)}
+              rows={4}
+              placeholder={'https://example.com/ips.txt\n1.2.3.4\n1.2.3.5:2053'}
+              className="ios-input resize-y font-mono text-xs"
+            />
+            <div className="flex flex-wrap gap-2 mt-2">
+              <button type="button" className="ios-btn-gray" onClick={handleSaveThird} disabled={thirdSaving}>
+                <Save className="w-3.5 h-3.5" /> {thirdSaving ? '保存中…' : '保存'}
+              </button>
+              <button type="button" className="ios-btn-gray" onClick={() => fileRef.current?.click()}>
+                <Upload className="w-3.5 h-3.5" /> 上传 txt / csv
+              </button>
+              <button type="button" className="ios-btn-gray" onClick={handleLoadThirdStats} disabled={thirdLoading}>
+                <RefreshCw className={`w-3.5 h-3.5 ${thirdLoading ? 'animate-spin' : ''}`} />
+                拉取各源统计
+              </button>
+              <input
+                ref={fileRef} type="file" accept=".txt,.csv" className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  f.text().then((t) => setThirdText((prev) => [prev, t].filter(Boolean).join('\n')));
+                  e.target.value = '';
+                }}
+              />
+            </div>
+            <p className="text-xs text-gray-400 mt-2">http 开头的走后端拉取（保存到 KV），其余当直接条目（保存到浏览器本地）。</p>
+            {Object.keys(thirdStats).length > 0 && (
+              <div className="mt-2 space-y-1">
+                {Object.entries(thirdStats).map(([u, s]) => (
+                  <div key={u} className="text-xs text-gray-500 dark:text-gray-400 truncate">
+                    {u} — {s.error ? <span className="text-ios-red">{s.error}</span> : `${s.count} 条`}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* 黑名单（放主卡片，不藏进更多） */}
         <div className="mt-4">
           <div className="flex items-center justify-between mb-2">
@@ -855,72 +925,6 @@ export function Discover(props: DiscoverProps) {
               </div>
             );
           })}
-
-          {/* 域名源 */}
-          {source === 'domain' && (
-            <div className="px-4 pb-3">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-sm">域名列表（每行一个）</span>
-                <button type="button" className="ios-btn-text" onClick={handleLoadDomains} disabled={domainLoading}>
-                  <Globe className="w-3.5 h-3.5" />
-                  {domainLoading ? '导入中…' : '导入 cmliu 域名列表'}
-                </button>
-              </div>
-              <textarea
-                value={domainText}
-                onChange={(e) => setDomainText(e.target.value)}
-                rows={4}
-                placeholder="如 jpagxr.sidns.xyz"
-                className="ios-input resize-y font-mono text-xs"
-              />
-              <p className="text-xs text-gray-400 mt-1">每域名解析 3 次取可用 IP，端口随机。</p>
-            </div>
-          )}
-
-          {/* 第三方源 */}
-          {source === 'third' && (
-            <div className="px-4 pb-3">
-              <span className="text-sm">自定义 IP 源（URL 和 IP 混贴，自动分辨）</span>
-              <textarea
-                value={thirdText}
-                onChange={(e) => setThirdText(e.target.value)}
-                rows={4}
-                placeholder={'https://example.com/ips.txt\n1.2.3.4\n1.2.3.5:2053'}
-                className="ios-input resize-y font-mono text-xs mt-2"
-              />
-              <div className="flex flex-wrap gap-2 mt-2">
-                <button type="button" className="ios-btn-gray" onClick={handleSaveThird} disabled={thirdSaving}>
-                  <Save className="w-3.5 h-3.5" /> {thirdSaving ? '保存中…' : '保存'}
-                </button>
-                <button type="button" className="ios-btn-gray" onClick={() => fileRef.current?.click()}>
-                  <Upload className="w-3.5 h-3.5" /> 上传 txt / csv
-                </button>
-                <button type="button" className="ios-btn-gray" onClick={handleLoadThirdStats} disabled={thirdLoading}>
-                  <RefreshCw className={`w-3.5 h-3.5 ${thirdLoading ? 'animate-spin' : ''}`} />
-                  拉取各源统计
-                </button>
-                <input
-                  ref={fileRef} type="file" accept=".txt,.csv" className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    f.text().then((t) => setThirdText((prev) => [prev, t].filter(Boolean).join('\n')));
-                    e.target.value = '';
-                  }}
-                />
-              </div>
-              <p className="text-xs text-gray-400 mt-2">http 开头的走后端拉取（保存到 KV），其余当直接条目（保存到浏览器本地）。</p>
-              {Object.keys(thirdStats).length > 0 && (
-                <div className="mt-2 space-y-1">
-                  {Object.entries(thirdStats).map(([u, s]) => (
-                    <div key={u} className="text-xs text-gray-500 dark:text-gray-400 truncate">
-                      {u} — {s.error ? <span className="text-ios-red">{s.error}</span> : `${s.count} 条`}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
 
         </div>
       )}
