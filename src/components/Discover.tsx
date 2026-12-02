@@ -448,7 +448,9 @@ export function Discover(props: DiscoverProps) {
           batchIps.map((raw) => {
             const bare = raw.split(':')[0];
             const info = batchColo.get(bare);
-            return { ip: bare, colo: info?.colo, country: info?.country };
+            // 在 batchColo 里 = 合格了（country 是实测国家，机房没拿到时为「未知」）；
+            // 不在 = 没达标、没走到探机房那步，记「未达标」，别留空被归到「未知」。
+            return { ip: bare, colo: info?.colo, country: info ? info.country : '未达标' };
           }),
         );
         onBlacklistChange(nextBl);

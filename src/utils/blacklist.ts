@@ -74,7 +74,13 @@ export function blacklistCount(map: BlacklistMap): number {
   return Object.keys(map).length;
 }
 
-/** 按国家分组（没机房信息的归「未知」） */
+/**
+ * 按国家分组：
+ * - 「未知」= 合格了、但探针没拿到机房（trace 失败）；
+ * - 「未达标」= 延迟/握手没达标，根本没走到探机房那步（不是机房识别失败）。
+ * 两者不要混在一起，否则没达标的大量 IP 会把「未知」撑得很大、误导判断。
+ * 导出函数走这个分组，不用动。
+ */
 export function groupBlacklistByCountry(map: BlacklistMap): { country: string; ips: string[] }[] {
   const groups = new Map<string, string[]>();
   for (const [ip, entry] of Object.entries(map)) {
@@ -84,10 +90,12 @@ export function groupBlacklistByCountry(map: BlacklistMap): { country: string; i
     groups.set(country, list);
   }
   const out = Array.from(groups.entries()).map(([country, ips]) => ({ country, ips: ips.sort() }));
-  // 「未知」排最后，其余按数量降序
+  // 「未知」「未达标」都排最后（「未达标」在「未知」之后），其余按数量降序
+  const tailRank = (c: string) => (c === '未达标' ? 2 : c === '未知' ? 1 : 0);
   out.sort((a, b) => {
-    if (a.country === '未知') return 1;
-    if (b.country === '未知') return -1;
+    const ra = tailRank(a.country);
+    const rb = tailRank(b.country);
+    if (ra !== rb) return ra - rb;
     return b.ips.length - a.ips.length;
   });
   return out;

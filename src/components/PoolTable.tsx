@@ -1,9 +1,10 @@
 // Nexus-CFScan v2 优选池（主界面）
-// 一张表：IP、机房、延迟、速度、抖动、丢包率、综合评级；每 IP 只有裂变、删除两个操作。
+// 一张表：IP、机房、延迟、速度、抖动、丢包率、综合评级；每 IP 只有裂变、删除两个操作，
+// 机房为空的行多一个「重新识别」（手动调 /probe 重拿机房）。
 
 import { useMemo, useState } from 'react';
 import {
-  Trash2, Split, Plus, Gauge, ChevronDown, ChevronUp, Pencil, X, Zap, Copy,
+  Trash2, Split, Plus, Gauge, ChevronDown, ChevronUp, Pencil, X, Zap, Copy, MapPin,
 } from 'lucide-react';
 import {
   MAIN_POOL_NAME, groupPoolByCountry, filterPool,
@@ -30,6 +31,9 @@ interface PoolTableProps {
   onPreciseRetest: () => void;
   preciseRetesting: boolean;
   onBatchSpeedTest: () => void;
+  /** 重新识别机房：对机房未知的行逐个调 /probe 重拿机房（手动，无重试） */
+  onReidentifyColo: (items: PoolItem[]) => void;
+  reidentifying: boolean;
   scanRunning: boolean;
   agentOnline: boolean;
   speedPending: Set<string>;
@@ -45,7 +49,7 @@ export function PoolTable(props: PoolTableProps) {
     onCreateLibrary, onRenameLibrary, onDeleteLibrary,
     checked, onToggleCheck, onToggleCheckAll, onDeleteItems,
     onSaveToLibrary, onTransferToLibrary, onFission, onPreciseRetest, preciseRetesting,
-    onBatchSpeedTest,
+    onBatchSpeedTest, onReidentifyColo, reidentifying,
     scanRunning, agentOnline, speedPending, toast,
   } = props;
 
@@ -118,6 +122,15 @@ export function PoolTable(props: PoolTableProps) {
 
   const checkedInView = filtered.filter((it) => checked.has(poolKey(it.ip, it.port)));
   const allChecked = filtered.length > 0 && checkedInView.length === filtered.length;
+
+  // 当前视图里机房未知的行（批量重新识别只针对这些）
+  const unknownColoItems = filtered.filter((it) => !it.colo);
+
+  // 批量重新识别未知机房：逐个调 /probe，扫描进行中或代理离线时禁用
+  const handleReidentifyUnknown = () => {
+    if (!unknownColoItems.length) { toast('当前视图里没有机房未知的 IP', 'info'); return; }
+    onReidentifyColo(unknownColoItems);
+  };
 
   const fmt = (v: number | undefined, suffix: string) =>
     v === undefined ? '—' : `${v}${suffix}`;
@@ -426,6 +439,14 @@ export function PoolTable(props: PoolTableProps) {
           </button>
           <button
             type="button" className="ios-btn-gray"
+            onClick={handleReidentifyUnknown}
+            disabled={unknownColoItems.length === 0 || reidentifying || scanRunning || !agentOnline}
+            title="对当前视图里机房未知的 IP 逐个重新探一次机房（手动，不自动、不重试）"
+          >
+            <MapPin className="w-4 h-4" /> {reidentifying ? '识别中…' : `重新识别未知${unknownColoItems.length ? `（${unknownColoItems.length}）` : ''}`}
+          </button>
+          <button
+            type="button" className="ios-btn-gray"
             onClick={handleCopySelected}
             disabled={checkedInView.length === 0}
             title="复制当前筛选后已勾选的 IP，每行一个 IP:port"
@@ -552,6 +573,16 @@ export function PoolTable(props: PoolTableProps) {
                       </span>
                     </td>
                     <td className="py-1.5 pr-4 text-right whitespace-nowrap">
+                      {!it.colo && (
+                        <button
+                          type="button" className="ios-btn-text"
+                          onClick={() => onReidentifyColo([it])}
+                          disabled={reidentifying || scanRunning || !agentOnline}
+                          title="重新探一次该 IP 的机房"
+                        >
+                          重新识别
+                        </button>
+                      )}
                       <button
                         type="button" className="ios-btn-text"
                         onClick={() => { if (!isChecked) onToggleCheck(it); onFission(); }}

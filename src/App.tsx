@@ -17,7 +17,7 @@ import { loadSettings, saveSettings, SPEED_URL, type V2Settings } from './utils/
 import {
   loadBlacklist, saveBlacklist, type BlacklistMap,
 } from './utils/blacklist';
-import { probeLocalAgent, speedSingle, latencySingle, AGENT_BUSY_ERROR } from './utils/localAgent';
+import { probeLocalAgent, speedSingle, latencySingle, probeSingle, AGENT_BUSY_ERROR } from './utils/localAgent';
 import type { ScanResult } from './utils/scanner';
 
 function sleep(ms: number): Promise<void> {
@@ -325,6 +325,62 @@ export default function App() {
     }
   };
 
+  // ---- 重新识别机房：对机房未知的 IP 逐个调 /probe 重拿机房（手动，无重试） ----
+  const [reidentifying, setReidentifying] = useState(false);
+  const handleReidentifyColo = async (items: PoolItem[]) => {
+    if (!agentBaseUrl || reidentifying) return;
+    if (scanRunningRef.current) { showToast('扫描进行中，请等扫描结束再识别', 'info'); return; }
+    const targets = items.filter((it) => !it.colo);
+    if (!targets.length) { showToast('没有机房未知的 IP', 'info'); return; }
+    setReidentifying(true);
+    let updated = 0;
+    let stillUnknown = 0;
+    let failed = 0;
+    try {
+      for (const item of targets) {
+        if (scanRunningRef.current) { showToast('扫描进行中，已停止识别', 'info'); break; }
+        const key = poolKey(item.ip, item.port);
+        try {
+          const res = await probeSingle(agentBaseUrl, {
+            host: item.ip, ip: item.ip, port: item.port, probeHost: settings.probeHost.trim(),
+          });
+          if (res.ok && res.colo) {
+            // toPoolItem 按新机房重算国家和地区；country 传 undefined 强制重算（别留旧的「未知」）
+            const next: PoolItem = toPoolItem({ ...item, colo: res.colo, country: undefined });
+            const applyColo = (prev: PoolItem[]) => prev.map((it) =>
+              poolKey(it.ip, it.port) === key ? next : it,
+            );
+            setMainPool(applyColo);
+            setCustomItems(applyColo);
+            updated++;
+          } else if (res.ok) {
+            // 握手通了但 trace 还是没拿到机房
+            stillUnknown++;
+          } else {
+            failed++;
+          }
+        } catch (e) {
+          if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
+            showToast('扫描进行中，请等扫描结束再识别', 'info');
+            break;
+          }
+          failed++;
+        }
+        await sleep(500);
+      }
+      if (updated > 0) {
+        saveMainPoolSoon();
+        saveCustomSoon();
+      }
+      const parts = [`识别到机房 ${updated} 个`];
+      if (stillUnknown > 0) parts.push(`${stillUnknown} 个仍未识别到`);
+      if (failed > 0) parts.push(`${failed} 个探针失败`);
+      showToast(`重新识别机房完成：${parts.join('，')}`, updated > 0 ? 'success' : 'info');
+    } finally {
+      setReidentifying(false);
+    }
+  };
+
   // ---- 批量测速：池子顶部 20 个（按延迟）手动测速，复用测速队列顺序跑 ----
   const handleBatchSpeedTest = () => {
     if (!agentBaseUrl) { showToast('本地代理未连接', 'error'); return; }
@@ -534,6 +590,8 @@ export default function App() {
             onPreciseRetest={handlePreciseRetest}
             preciseRetesting={preciseRetesting}
             onBatchSpeedTest={handleBatchSpeedTest}
+            onReidentifyColo={handleReidentifyColo}
+            reidentifying={reidentifying}
             scanRunning={scanRunning}
             agentOnline={agentOnline}
             speedPending={speedPending}
