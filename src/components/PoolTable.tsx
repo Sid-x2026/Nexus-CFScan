@@ -1,6 +1,5 @@
 // Nexus-CFScan v2 优选池（主界面）
-// 一张表：IP、机房、延迟、速度、抖动、丢包率、综合评级；每行只有勾选框，裂变、删除走工具栏批量做，
-// 机房为空的行在机房格里多一个「机房定位」（手动调 /probe 重拿机房）。
+// 一张表：IP、机房、延迟、速度、抖动、丢包率、综合评级；每行只有勾选框，裂变、删除、机房定位走工具栏批量做（机房定位只对勾选的未知行）。
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -57,7 +56,7 @@ interface PoolTableProps {
   toast: ToastFn;
 }
 
-type TableSortKey = 'ip' | 'colo' | 'latency' | 'rating' | 'speed' | 'jitter' | 'loss';
+type TableSortKey = 'ip' | 'port' | 'colo' | 'latency' | 'rating' | 'speed' | 'jitter' | 'loss';
 type SortDir = 'asc' | 'desc';
 
 // 日志行颜色（SHU 2026-12-03：日志框美化）：失败/限流红，完成/结束绿，间隔/停止黄，其余灰
@@ -76,24 +75,6 @@ const RATING_FILTERS: { label: string; value: number | undefined }[] = [
   { label: 'A', value: 85 },
   { label: 'B', value: 75 },
   { label: 'C', value: 1 },
-];
-
-// 丢包率筛选档位（SHU 2026-12-03：选档；3 轮延迟测试的丢包率只能是 0/33.3/66.7/100，
-// 档位值取 34/67 才能把 33.33…/66.67… 的浮点值含进来）
-const LOSS_FILTERS: { label: string; value: number | undefined }[] = [
-  { label: '不限', value: undefined },
-  { label: '0%', value: 0 },
-  { label: '33%', value: 34 },
-  { label: '67%', value: 67 },
-];
-
-// 速度筛选档位（MB/s）
-const SPEED_FILTERS: { label: string; value: number | undefined }[] = [
-  { label: '不限', value: undefined },
-  { label: '1', value: 1 },
-  { label: '5', value: 5 },
-  { label: '10', value: 10 },
-  { label: '20', value: 20 },
 ];
 
 export function PoolTable(props: PoolTableProps) {
@@ -176,7 +157,7 @@ export function PoolTable(props: PoolTableProps) {
   );
 
   // 表格上方筛选行（SHU 2026-12-03：加回来，含丢包率；评级按 S/A/B/C 分档）：
-  // 延迟填数字上限，速度、丢包率选档，评级点档位（颜色与表内评级徽章一致）。
+  // 延迟、速度、丢包率填数字，评级点档位（颜色与表内评级徽章一致）。
   const [maxLatency, setMaxLatency] = useState<number | undefined>(undefined);
   const [minSpeed, setMinSpeed] = useState<number | undefined>(undefined);
   const [maxLoss, setMaxLoss] = useState<number | undefined>(undefined);
@@ -218,6 +199,8 @@ export function PoolTable(props: PoolTableProps) {
         }
         case 'colo':
           return (a.colo || '').localeCompare(b.colo || '') * dir;
+        case 'port':
+          return (a.port - b.port) * dir;
         case 'latency':
           return cmpMissingLast(a.latencyMs, b.latencyMs);
         case 'rating':
@@ -238,13 +221,13 @@ export function PoolTable(props: PoolTableProps) {
   const checkedInView = filtered.filter((it) => checked.has(poolKey(it.ip, it.port)));
   const allChecked = filtered.length > 0 && checkedInView.length === filtered.length;
 
-  // 当前视图里机房未知的行（批量机房定位只针对这些）
-  const unknownColoItems = filtered.filter((it) => !it.colo);
+  // 当前视图里机房未知的行（机房定位只针对其中勾选的，SHU 2026-12-03：不显示未知总数，勾几个定位几个）
+  const checkedUnknownColoItems = checkedInView.filter((it) => !it.colo);
 
-  // 批量机房定位未知机房：逐个调 /probe，扫描进行中或代理离线时禁用
+  // 批量机房定位：只定位勾选的机房未知 IP，逐个调 /probe，扫描进行中或代理离线时禁用
   const handleReidentifyUnknown = () => {
-    if (!unknownColoItems.length) { toast('当前视图里没有机房未知的 IP', 'info'); return; }
-    onReidentifyColo(unknownColoItems);
+    if (!checkedUnknownColoItems.length) { toast('请先勾选要定位的机房未知 IP', 'info'); return; }
+    onReidentifyColo(checkedUnknownColoItems);
   };
 
   const fmt = (v: number | undefined, suffix: string) =>
@@ -606,10 +589,10 @@ export function PoolTable(props: PoolTableProps) {
           <button
             type="button" className="ios-btn-gray"
             onClick={handleReidentifyUnknown}
-            disabled={unknownColoItems.length === 0 || reidentifying || scanRunning || !agentOnline}
-            title="对当前视图里机房未知的 IP 逐个重新探一次机房（手动，不自动、不重试）"
+            disabled={checkedUnknownColoItems.length === 0 || reidentifying || scanRunning || !agentOnline}
+            title="对勾选的机房未知 IP 逐个重新探一次机房（手动，不自动、不重试）"
           >
-            <MapPin className="w-4 h-4" /> {reidentifying && reidentifyProgress ? `定位中 ${reidentifyProgress.done}/${reidentifyProgress.total}` : reidentifying ? '定位中…' : `机房定位${unknownColoItems.length ? `（${unknownColoItems.length}）` : ''}`}
+            <MapPin className="w-4 h-4" /> {reidentifying && reidentifyProgress ? `定位中 ${reidentifyProgress.done}/${reidentifyProgress.total}` : reidentifying ? '定位中…' : '机房定位'}
           </button>
         </div>
       </div>
@@ -721,7 +704,7 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
-      {/* 表格上方筛选行（SHU 2026-12-03：延迟填数字上限，速度、丢包率选档，评级点 S/A/B/C；颜色与表内评级徽章一致；筛选同时影响表头全选的范围） */}
+      {/* 表格上方筛选行（SHU 2026-12-03：延迟、速度、丢包率填数字，评级点 S/A/B/C；颜色与表内评级徽章一致；筛选同时影响表头全选的范围） */}
       <div className="px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-black/5 dark:border-white/10 text-xs">
         <label className="flex items-center gap-1.5 text-gray-500">
           延迟 ≤
@@ -732,26 +715,24 @@ export function PoolTable(props: PoolTableProps) {
           />
           ms
         </label>
-        <span className="flex items-center gap-1.5 text-gray-500">
+        <label className="flex items-center gap-1.5 text-gray-500">
           速度 ≥
-          <span className="ios-segmented">
-            {SPEED_FILTERS.map((o) => (
-              <button key={o.label} type="button" aria-pressed={minSpeed === o.value} onClick={() => setMinSpeed(o.value)}>
-                {o.label}{o.value !== undefined ? ' MB/s' : ''}
-              </button>
-            ))}
-          </span>
-        </span>
-        <span className="flex items-center gap-1.5 text-gray-500">
+          <input
+            type="number" min={0} placeholder="不限" value={minSpeed ?? ''}
+            onChange={(e) => { const v = parseFloat(e.target.value); setMinSpeed(Number.isFinite(v) ? v : undefined); }}
+            className="ios-input-sm w-20"
+          />
+          MB/s
+        </label>
+        <label className="flex items-center gap-1.5 text-gray-500">
           丢包率 ≤
-          <span className="ios-segmented">
-            {LOSS_FILTERS.map((o) => (
-              <button key={o.label} type="button" aria-pressed={maxLoss === o.value} onClick={() => setMaxLoss(o.value)}>
-                {o.label}
-              </button>
-            ))}
-          </span>
-        </span>
+          <input
+            type="number" min={0} max={100} placeholder="不限" value={maxLoss ?? ''}
+            onChange={(e) => { const v = parseFloat(e.target.value); setMaxLoss(Number.isFinite(v) ? v : undefined); }}
+            className="ios-input-sm w-20"
+          />
+          %
+        </label>
         <span className="flex items-center gap-1.5 text-gray-500">
           评级 ≥
           <span className="flex gap-1">
@@ -780,21 +761,23 @@ export function PoolTable(props: PoolTableProps) {
                 : '没有符合筛选条件的 IP。'}
           </div>
         ) : (
-          // 表格撑满卡片宽度（SHU 2026-12-03：右边空白、左边拥挤）：IP 列自适应吃掉剩余宽度，其余列定宽；小屏仍有 720px 底线，可横向滚动；单行「机房定位」在机房格里
+          // 表格撑满卡片宽度 + 参考对方扫描结果表美化（SHU 2026-12-03）：IP 列自适应吃掉剩余宽度，其余列定宽；小屏仍有 720px 底线，可横向滚动；行高加大、隔行浅底、IP 蓝、延迟绿、表头浅灰底；机房/国家分两列；端口单独一列（可排序）
           <table className="text-sm min-w-[720px] w-full table-fixed">
             <colgroup>
               <col className="w-[44px]" />
               <col />
+              <col className="w-[70px]" />
               <col className="w-[110px]" />
+              <col className="w-[90px]" />
               <col className="w-[78px]" />
               <col className="w-[100px]" />
               <col className="w-[78px]" />
               <col className="w-[78px]" />
               <col className="w-[78px]" />
             </colgroup>
-            <thead className="sticky top-0 z-10 bg-white dark:bg-[#1C1C1E]">
+            <thead className="sticky top-0 z-10 bg-[#F5F7FA] dark:bg-[#2C2C2E]">
               <tr className="text-left text-xs text-gray-400 border-b border-black/5 dark:border-white/10">
-                <th className="pl-4 py-1.5">
+                <th className="pl-4 py-2">
                   {/* 全选：表头第一列，行内勾选框正上方；勾的是当前筛选后的全部 IP（SHU 2026-12-03 19:38） */}
                   <input
                     type="checkbox"
@@ -804,37 +787,41 @@ export function PoolTable(props: PoolTableProps) {
                     title="全选当前筛选后的 IP"
                   />
                 </th>
-                <th className="py-1.5 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('ip')} title="点击按 IP 排序">
+                <th className="py-2 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('ip')} title="点击按 IP 排序">
                   IP{sortKey === 'ip' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('colo')} title="点击按机房排序">
+                <th className="py-2 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('port')} title="点击按端口排序">
+                  端口{sortKey === 'port' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                </th>
+                <th className="py-2 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('colo')} title="点击按机房排序">
                   机房{sortKey === 'colo' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('latency')} title="点击按延迟排序">
+                <th className="py-2">国家</th>
+                <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('latency')} title="点击按延迟排序">
                   延迟{sortKey === 'latency' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('speed')} title="点击按速度排序">
+                <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('speed')} title="点击按速度排序">
                   速度{sortKey === 'speed' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('jitter')} title="点击按抖动排序">
+                <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('jitter')} title="点击按抖动排序">
                   抖动{sortKey === 'jitter' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('loss')} title="点击按丢包率排序">
+                <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('loss')} title="点击按丢包率排序">
                   丢包率{sortKey === 'loss' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 pr-4 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('rating')} title="点击按评级排序">
+                <th className="py-2 pr-4 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('rating')} title="点击按评级排序">
                   评级{sortKey === 'rating' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
               </tr>
             </thead>
             <tbody>
-              {sortedItems.map((it) => {
+              {sortedItems.map((it, idx) => {
                 const key = poolKey(it.ip, it.port);
                 const isChecked = checked.has(key);
                 const pending = speedPending.has(key);
                 return (
-                  <tr key={key} className="border-b border-black/5 dark:border-white/5 hover:bg-black/[0.02] dark:hover:bg-white/[0.03]">
-                    <td className="pl-4 py-1.5">
+                  <tr key={key} className={`border-b border-black/5 dark:border-white/5 hover:bg-black/[0.02] dark:hover:bg-white/[0.03] ${idx % 2 === 1 ? 'bg-[#F5F7FA] dark:bg-white/[0.02]' : ''}`}>
+                    <td className="pl-4 py-2.5">
                       <input
                         type="checkbox"
                         checked={isChecked}
@@ -842,39 +829,25 @@ export function PoolTable(props: PoolTableProps) {
                         className="w-4 h-4 accent-[#007AFF]"
                       />
                     </td>
-                    <td className="py-1.5 font-mono text-[13px]">
+                    <td className="py-2.5 font-mono text-[13px] text-ios-blue">
                       {it.ip}
-                      <span className="text-gray-400">:{it.port}</span>
-                      {it.segTag && (
-                        <span className="block text-[11px] leading-tight text-gray-400 font-sans">{it.segTag}</span>
-                      )}
                     </td>
-                    <td className="py-1.5">
+                    <td className="py-2.5 font-mono text-[13px]">{it.port}</td>
+                    <td className="py-2.5">
                       <span className="font-medium">{it.colo || '—'}</span>
-                      <span className="block text-xs leading-tight text-gray-400">{it.country}</span>
-                      {/* 机房未知时单行「机房定位」放这里（操作栏已删） */}
-                      {!it.colo && (
-                        <button
-                          type="button" className="ios-btn-text !px-0 text-xs"
-                          onClick={() => onReidentifyColo([it])}
-                          disabled={reidentifying || scanRunning || !agentOnline}
-                          title="重新探一次该 IP 的机房"
-                        >
-                          机房定位
-                        </button>
-                      )}
                     </td>
-                    <td className="py-1.5 text-right">{fmtMs(it.latencyMs)}<span className="text-gray-400 text-xs"> ms</span></td>
-                    <td className="py-1.5 text-right">
+                    <td className="py-2.5">{it.country}</td>
+                    <td className="py-2.5 text-right">{it.latencyMs === undefined ? <span className="text-gray-400">—</span> : <><span className="text-[#1f9d43]">{fmtMs(it.latencyMs)}</span><span className="text-gray-400 text-xs"> ms</span></>}</td>
+                    <td className="py-2.5 text-right">
                       {it.speedMbps !== undefined
                         ? <>{it.speedMbps.toFixed(1)}<span className="text-gray-400 text-xs"> MB/s</span></>
                         : pending
                           ? <span className="text-ios-blue text-xs inline-flex items-center gap-1"><Zap className="w-3 h-3" />测试中…</span>
                           : '—'}
                     </td>
-                    <td className="py-1.5 text-right">{fmt(it.jitterMs, ' ms')}</td>
-                    <td className="py-1.5 text-right">{fmt(it.lossPct, '%')}</td>
-                    <td className="py-1.5 pr-4 text-right">
+                    <td className="py-2.5 text-right">{fmt(it.jitterMs, ' ms')}</td>
+                    <td className="py-2.5 text-right">{it.lossPct === undefined ? '—' : `${Math.round(it.lossPct * 10) / 10}%`}</td>
+                    <td className="py-2.5 pr-4 text-right">
                       {it.rating === 0 ? (
                         <span className="text-gray-400" title="未测任何数据（已清除或未测），延迟测试/速度测试后恢复">—</span>
                       ) : (

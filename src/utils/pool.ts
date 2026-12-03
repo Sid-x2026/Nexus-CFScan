@@ -130,7 +130,8 @@ export function filterPool(items: PoolItem[], f: PoolFilter): PoolItem[] {
     if (f.maxLatency !== undefined && (it.latencyMs === undefined || it.latencyMs > f.maxLatency)) return false;
     if (f.minRating !== undefined && it.rating < f.minRating) return false;
     if (f.minSpeedMbps !== undefined && (it.speedMbps === undefined || it.speedMbps < f.minSpeedMbps)) return false;
-    if (f.maxLossPct !== undefined && (it.lossPct === undefined || it.lossPct > f.maxLossPct)) return false;
+    // 丢包率按显示值（1 位小数）比：存的是 33.333… 这样的浮点，显示 33.3%，输 33.3 就该含进来
+    if (f.maxLossPct !== undefined && (it.lossPct === undefined || Math.round(it.lossPct * 10) / 10 > f.maxLossPct)) return false;
     return true;
   });
 }

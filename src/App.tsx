@@ -809,7 +809,7 @@ export default function App() {
   return (
     <div className="min-h-screen">
       <header className="sticky top-0 z-40 backdrop-blur bg-ios-gray/80 dark:bg-black/80 border-b border-black/5 dark:border-white/10">
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center gap-3">
+        <div className="max-w-6xl mx-auto px-4 py-3 flex items-center gap-3">
           <img src="/img/logo.svg" alt="Nexus-CFScan" className="w-8 h-8" />
           <div className="flex-1 min-w-0">
             <h1 className="font-bold text-base leading-tight">Nexus-CFScan <span className="text-xs font-medium text-gray-400">v2 · 优选池</span></h1>
@@ -839,7 +839,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-5 space-y-5">
+      <main className="max-w-6xl mx-auto px-4 py-5 space-y-5">
         <Discover
           agentBaseUrl={agentBaseUrl}
           agentOnline={agentOnline}
