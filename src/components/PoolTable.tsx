@@ -761,19 +761,19 @@ export function PoolTable(props: PoolTableProps) {
                 : '没有符合筛选条件的 IP。'}
           </div>
         ) : (
-          // 表格撑满卡片宽度 + 参考对方扫描结果表美化（SHU 2026-12-03）：IP 列自适应吃掉剩余宽度，其余列定宽；小屏仍有 720px 底线，可横向滚动；行高加大、隔行浅底、IP 蓝、延迟绿、表头浅灰底；机房/国家分两列；端口单独一列（可排序）
+          // 表格撑满卡片宽度 + 参考对方扫描结果表美化（SHU 2026-12-03）：IP 列固定两个 IP 宽（240px），其余列平分剩余宽度（勾选框 44px 除外）；小屏仍有 720px 底线，可横向滚动；行高加大、隔行浅底、IP 蓝、延迟绿、表头浅灰底；机房/国家分两列；端口单独一列（可排序）
           <table className="text-sm min-w-[720px] w-full table-fixed">
             <colgroup>
               <col className="w-[44px]" />
+              <col className="w-[240px]" />
               <col />
-              <col className="w-[70px]" />
-              <col className="w-[110px]" />
-              <col className="w-[90px]" />
-              <col className="w-[78px]" />
-              <col className="w-[100px]" />
-              <col className="w-[78px]" />
-              <col className="w-[78px]" />
-              <col className="w-[78px]" />
+              <col />
+              <col />
+              <col />
+              <col />
+              <col />
+              <col />
+              <col />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-[#F5F7FA] dark:bg-[#2C2C2E]">
               <tr className="text-left text-xs text-gray-400 border-b border-black/5 dark:border-white/10">
