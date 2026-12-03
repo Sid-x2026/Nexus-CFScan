@@ -1,6 +1,6 @@
 // Nexus-CFScan v2 优选池（主界面）
 // 一张表：IP、机房、延迟、速度、抖动、丢包率、综合评级；每行只有勾选框，裂变、删除走工具栏批量做，
-// 机房为空的行在机房格里多一个「重新识别」（手动调 /probe 重拿机房）。
+// 机房为空的行在机房格里多一个「机房定位」（手动调 /probe 重拿机房）。
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -41,7 +41,7 @@ interface PoolTableProps {
   speedPaused: boolean;
   onSpeedPauseToggle: () => void;
   onSpeedStop: () => void;
-  /** 重新识别机房：对机房未知的行逐个调 /probe 重拿机房（手动，无重试） */
+  /** 机房定位：对机房未知的行逐个调 /probe 重拿机房（手动，无重试） */
   onReidentifyColo: (items: PoolItem[]) => void;
   reidentifying: boolean;
   reidentifyProgress: { done: number; total: number } | null;
@@ -59,6 +59,42 @@ interface PoolTableProps {
 
 type TableSortKey = 'ip' | 'colo' | 'latency' | 'rating' | 'speed' | 'jitter' | 'loss';
 type SortDir = 'asc' | 'desc';
+
+// 日志行颜色（SHU 2026-12-03：日志框美化）：失败/限流红，完成/结束绿，间隔/停止黄，其余灰
+function logLineClass(line: string): string {
+  if (line.includes('失败') || line.includes('限流')) return 'text-red-300';
+  if (line.includes('完成') || line.includes('结束')) return 'text-emerald-300';
+  if (line.includes('间隔') || line.includes('停止')) return 'text-amber-300';
+  return 'text-gray-200';
+}
+
+// 评级筛选档位（SHU 2026-12-03：评级按 S/A/B/C 分档，颜色与表内评级徽章一致；
+// C 级是 <75 分，下限取 1 表示“有评级就行”，0 = 未评级不计入）
+const RATING_FILTERS: { label: string; value: number | undefined }[] = [
+  { label: '不限', value: undefined },
+  { label: 'S', value: 95 },
+  { label: 'A', value: 85 },
+  { label: 'B', value: 75 },
+  { label: 'C', value: 1 },
+];
+
+// 丢包率筛选档位（SHU 2026-12-03：选档；3 轮延迟测试的丢包率只能是 0/33.3/66.7/100，
+// 档位值取 34/67 才能把 33.33…/66.67… 的浮点值含进来）
+const LOSS_FILTERS: { label: string; value: number | undefined }[] = [
+  { label: '不限', value: undefined },
+  { label: '0%', value: 0 },
+  { label: '33%', value: 34 },
+  { label: '67%', value: 67 },
+];
+
+// 速度筛选档位（MB/s）
+const SPEED_FILTERS: { label: string; value: number | undefined }[] = [
+  { label: '不限', value: undefined },
+  { label: '1', value: 1 },
+  { label: '5', value: 5 },
+  { label: '10', value: 10 },
+  { label: '20', value: 20 },
+];
 
 export function PoolTable(props: PoolTableProps) {
   const {
@@ -78,7 +114,7 @@ export function PoolTable(props: PoolTableProps) {
   const [sortKey, setSortKey] = useState<TableSortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir | null>(null);
 
-  // 重新识别日志面板：新一轮开始自动打开，用户点了 × 就隐藏，直到下一轮开始
+  // 机房定位日志面板：新一轮开始自动打开，用户点了 × 就隐藏，直到下一轮开始
   const [reidentifyLogOpen, setReidentifyLogOpen] = useState(true);
   useEffect(() => { if (reidentifying) setReidentifyLogOpen(true); }, [reidentifying]);
   const reidentifyLogBoxRef = useRef<HTMLDivElement>(null);
@@ -86,7 +122,7 @@ export function PoolTable(props: PoolTableProps) {
     const el = reidentifyLogBoxRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [reidentifyLogs, reidentifyLogOpen]);
-  // 延迟复测 / 测速日志面板：和重新识别日志同一个做法
+  // 延迟测试 / 速度测试日志面板：和机房定位日志同一个做法
   const [retestLogOpen, setRetestLogOpen] = useState(true);
   useEffect(() => { if (preciseRetesting) setRetestLogOpen(true); }, [preciseRetesting]);
   const retestLogBoxRef = useRef<HTMLDivElement>(null);
@@ -139,11 +175,19 @@ export function PoolTable(props: PoolTableProps) {
     [countries, countryGroups],
   );
 
-  // 筛选只剩地区（SHU 2026-12-03：延迟/评级/速度筛选行删掉，表头排序够用）；
-  // 默认顺序就是插入顺序（新进池的在前），所以「最新」也不用留了。
+  // 表格上方筛选行（SHU 2026-12-03：加回来，含丢包率；评级按 S/A/B/C 分档）：
+  // 延迟填数字上限，速度、丢包率选档，评级点档位（颜色与表内评级徽章一致）。
+  const [maxLatency, setMaxLatency] = useState<number | undefined>(undefined);
+  const [minSpeed, setMinSpeed] = useState<number | undefined>(undefined);
+  const [maxLoss, setMaxLoss] = useState<number | undefined>(undefined);
+  const [minRating, setMinRating] = useState<number | undefined>(undefined);
   const filtered = useMemo(() => filterPool(items, {
     countries: displayCountries,
-  }), [items, displayCountries]);
+    maxLatency,
+    minRating,
+    minSpeedMbps: minSpeed,
+    maxLossPct: maxLoss,
+  }), [items, displayCountries, maxLatency, minRating, minSpeed, maxLoss]);
 
   // 表头排序：只对筛选后的 filtered 做一份拷贝再排，不改动 filtered 本身。
   // 缺失值（没测过速、抖动/丢包率为空）无论升序降序都排最后面。
@@ -194,10 +238,10 @@ export function PoolTable(props: PoolTableProps) {
   const checkedInView = filtered.filter((it) => checked.has(poolKey(it.ip, it.port)));
   const allChecked = filtered.length > 0 && checkedInView.length === filtered.length;
 
-  // 当前视图里机房未知的行（批量重新识别只针对这些）
+  // 当前视图里机房未知的行（批量机房定位只针对这些）
   const unknownColoItems = filtered.filter((it) => !it.colo);
 
-  // 批量重新识别未知机房：逐个调 /probe，扫描进行中或代理离线时禁用
+  // 批量机房定位未知机房：逐个调 /probe，扫描进行中或代理离线时禁用
   const handleReidentifyUnknown = () => {
     if (!unknownColoItems.length) { toast('当前视图里没有机房未知的 IP', 'info'); return; }
     onReidentifyColo(unknownColoItems);
@@ -281,10 +325,10 @@ export function PoolTable(props: PoolTableProps) {
     onDeleteItems(checkedInView);
   };
 
-  // 清除实测数据：只清勾选 IP 的延迟/抖动/丢包率/速度/评级，IP 本身和机房保留，回到未测状态（可再复测/测速）
+  // 清除实测数据：只清勾选 IP 的延迟/抖动/丢包率/速度/评级，IP 本身和机房保留，回到未测状态（可再延迟测试/速度测试）
   const handleClearMeasuredData = () => {
     if (!checkedInView.length) { toast('请先勾选要清除数据的 IP', 'info'); return; }
-    if (!window.confirm(`确定清除这 ${checkedInView.length} 个 IP 的延迟、抖动、丢包率、速度和评级吗？清除后回到未测状态，需要重新复测/测速才能恢复。`)) return;
+    if (!window.confirm(`确定清除这 ${checkedInView.length} 个 IP 的延迟、抖动、丢包率、速度和评级吗？清除后回到未测状态，需要重新延迟测试/速度测试才能恢复。`)) return;
     onClearMeasuredData(checkedInView);
   };
 
@@ -349,26 +393,26 @@ export function PoolTable(props: PoolTableProps) {
     </div>
   );
 
-  // 进行中的池子任务（重新识别 / 延迟复测 / 测速）：进度条 + 暂停/停止
+  // 进行中的池子任务（机房定位 / 延迟测试 / 速度测试）：进度条 + 暂停/停止
   const activeTasks: {
     key: string; label: string; progress: { done: number; total: number };
     paused: boolean; onPause: () => void; onStop: () => void;
   }[] = [];
   if (reidentifying && reidentifyProgress) {
     activeTasks.push({
-      key: 'reidentify', label: '重新识别', progress: reidentifyProgress,
+      key: 'reidentify', label: '机房定位', progress: reidentifyProgress,
       paused: reidentifyPaused, onPause: onReidentifyPauseToggle, onStop: onReidentifyStop,
     });
   }
   if (preciseRetesting && retestProgress) {
     activeTasks.push({
-      key: 'retest', label: retestProgress.round ? `延迟复测（第 ${retestProgress.round}/3 轮）` : '延迟复测', progress: retestProgress,
+      key: 'retest', label: retestProgress.round ? `延迟测试（第 ${retestProgress.round}/3 轮）` : '延迟测试', progress: retestProgress,
       paused: retestPaused, onPause: onRetestPauseToggle, onStop: onRetestStop,
     });
   }
   if (speedProgress && speedPending.size > 0) {
     activeTasks.push({
-      key: 'speed', label: '测速', progress: speedProgress,
+      key: 'speed', label: '速度测试', progress: speedProgress,
       paused: speedPaused, onPause: onSpeedPauseToggle, onStop: onSpeedStop,
     });
   }
@@ -445,7 +489,7 @@ export function PoolTable(props: PoolTableProps) {
             ? '主库，固定不变（库名不能改、不能删），只能对里面的 IP 做裂变、删除。'
             : '自定库：好 IP 单独保存（复制，主库里还在）。可改名、可删。'}
           {speedPending.size > 0 && (
-            <span className="text-ios-blue"> · 测速进行中（{speedPending.size} 个待测）</span>
+            <span className="text-ios-blue"> · 速度测试进行中（{speedPending.size} 个待测）</span>
           )}
         </p>
       </div>
@@ -519,42 +563,9 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
-      {/* 工具栏上行（SHU 2026-12-03：按流程先后排——先测数据：延迟复测、测速；再补机房：重新识别未知；最后处理勾选：复制、删除、清除数据；裂变、保存到自定库挪到下行；全选 checkbox 在表头，这里只留已选计数） */}
+      {/* 工具栏（SHU 2026-12-03：左侧靠边放删除、清除数据、复制；右侧放延迟测试、速度测试、机房定位；已选计数、裂变、保存到自定库挪到池子右下角） */}
       <div className="px-4 pb-2 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10 pt-3">
-        <span className="text-xs text-gray-400">已选 {checked.size} 个（跨库）</span>
-        <div className="flex gap-2 ml-auto flex-wrap">
-          <button
-            type="button" className="ios-btn-gray"
-            onClick={onPreciseRetest}
-            disabled={preciseRetesting || speedPending.size > 0 || scanRunning || !agentOnline}
-            title="分 3 轮跑，每轮把勾选的 IP 从头测一遍；第一轮出延迟，3 轮跑完算抖动、丢包率，评级更准；测速进行中时不可用（两边不同时跑，防 CF 限流）"
-          >
-            <Gauge className="w-4 h-4" /> {preciseRetesting ? '复测中…' : '延迟复测'}
-          </button>
-          <button
-            type="button" className="ios-btn-gray"
-            onClick={onBatchSpeedTest}
-            disabled={speedPending.size > 0 || preciseRetesting || scanRunning || !agentOnline}
-            title="对勾选的 IP 批量测速（下载速度），顺序跑；复测进行中时不可用（两边不同时跑，防 CF 限流）"
-          >
-            <Zap className="w-4 h-4" /> {speedPending.size > 0 ? '测速中…' : '测速'}
-          </button>
-          <button
-            type="button" className="ios-btn-gray"
-            onClick={handleReidentifyUnknown}
-            disabled={unknownColoItems.length === 0 || reidentifying || scanRunning || !agentOnline}
-            title="对当前视图里机房未知的 IP 逐个重新探一次机房（手动，不自动、不重试）"
-          >
-            <MapPin className="w-4 h-4" /> {reidentifying && reidentifyProgress ? `识别中 ${reidentifyProgress.done}/${reidentifyProgress.total}` : reidentifying ? '识别中…' : `重新识别未知${unknownColoItems.length ? `（${unknownColoItems.length}）` : ''}`}
-          </button>
-          <button
-            type="button" className="ios-btn-gray"
-            onClick={handleCopySelected}
-            disabled={checkedInView.length === 0}
-            title="复制当前筛选后已勾选的 IP，每行一个 IP:port"
-          >
-            <Copy className="w-4 h-4" /> 复制
-          </button>
+        <div className="flex gap-2 flex-wrap">
           <button type="button" className="ios-btn-danger" onClick={handleDeleteSelected} disabled={checked.size === 0}>
             <Trash2 className="w-4 h-4" /> 删除
           </button>
@@ -566,38 +577,44 @@ export function PoolTable(props: PoolTableProps) {
           >
             <Eraser className="w-4 h-4" /> 清除数据
           </button>
+          <button
+            type="button" className="ios-btn-gray"
+            onClick={handleCopySelected}
+            disabled={checkedInView.length === 0}
+            title="复制当前筛选后已勾选的 IP，每行一个 IP:port"
+          >
+            <Copy className="w-4 h-4" /> 复制
+          </button>
+        </div>
+        <div className="flex gap-2 ml-auto flex-wrap">
+          <button
+            type="button" className="ios-btn-gray"
+            onClick={onPreciseRetest}
+            disabled={preciseRetesting || speedPending.size > 0 || scanRunning || !agentOnline}
+            title="分 3 轮跑，每轮把勾选的 IP 从头测一遍；第一轮出延迟，3 轮跑完算抖动、丢包率，评级更准；速度测试进行中时不可用（两边不同时跑，防 CF 限流）"
+          >
+            <Gauge className="w-4 h-4" /> {preciseRetesting ? '测试中…' : '延迟测试'}
+          </button>
+          <button
+            type="button" className="ios-btn-gray"
+            onClick={onBatchSpeedTest}
+            disabled={speedPending.size > 0 || preciseRetesting || scanRunning || !agentOnline}
+            title="对勾选的 IP 批量测下载速度，顺序跑；延迟测试进行中时不可用（两边不同时跑，防 CF 限流）"
+          >
+            <Zap className="w-4 h-4" /> {speedPending.size > 0 ? '测试中…' : '速度测试'}
+          </button>
+          <button
+            type="button" className="ios-btn-gray"
+            onClick={handleReidentifyUnknown}
+            disabled={unknownColoItems.length === 0 || reidentifying || scanRunning || !agentOnline}
+            title="对当前视图里机房未知的 IP 逐个重新探一次机房（手动，不自动、不重试）"
+          >
+            <MapPin className="w-4 h-4" /> {reidentifying && reidentifyProgress ? `定位中 ${reidentifyProgress.done}/${reidentifyProgress.total}` : reidentifying ? '定位中…' : `机房定位${unknownColoItems.length ? `（${unknownColoItems.length}）` : ''}`}
+          </button>
         </div>
       </div>
 
-      {/* 工具栏下行：出结果的操作（裂变、保存到自定库）——SHU 2026-12-03：上面按钮太多，挪下来 */}
-      <div className="px-4 pt-2 pb-3 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10">
-        <button
-          type="button" className="ios-btn-primary !py-1.5 !px-3.5"
-          onClick={onFission}
-          disabled={checked.size === 0}
-        >
-          <Split className="w-4 h-4" /> 裂变
-        </button>
-        {customLibs.length > 0 && (
-          <>
-            <select
-              value={saveTargetLib}
-              onChange={(e) => setSaveTargetLib(e.target.value)}
-              className="ios-input-sm"
-            >
-              <option value="">选择自定库</option>
-              {customLibs.map((n) => (
-                <option key={n} value={n}>{n}</option>
-              ))}
-            </select>
-            <button type="button" className="ios-btn-gray" onClick={handleSaveToLib}>
-              保存已选
-            </button>
-          </>
-        )}
-      </div>
-
-      {/* 任务进度条：重新识别 / 延迟复测 / 测速进行中时显示，和扫描进度条一样，带暂停/停止 */}
+      {/* 任务进度条：机房定位 / 延迟测试 / 速度测试进行中时显示，和扫描进度条一样，带暂停/停止 */}
       {activeTasks.length > 0 && (
         <div className="px-4 pb-3 space-y-2 border-t border-black/5 dark:border-white/10 pt-3">
           {activeTasks.map((t) => {
@@ -606,7 +623,7 @@ export function PoolTable(props: PoolTableProps) {
               : 0;
             return (
               <div key={t.key} className="flex items-center gap-2">
-                <span className="text-xs text-gray-500 whitespace-nowrap w-14">{t.label}</span>
+                <span className="text-xs text-gray-500 whitespace-nowrap shrink-0">{t.label}</span>
                 <div className="flex-1 h-2 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
                   <div className="h-full bg-ios-blue transition-all" style={{ width: `${pct}%` }} />
                 </div>
@@ -632,11 +649,11 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
-      {/* 重新识别日志：有日志或正在识别时显示，× 关闭后下一轮开始再自动打开 */}
+      {/* 机房定位日志：有日志或正在定位时显示，× 关闭后下一轮开始再自动打开 */}
       {(reidentifyLogs.length > 0 || reidentifying) && reidentifyLogOpen && (
         <div className="border-t border-black/5 dark:border-white/10">
           <div className="px-4 py-2 flex items-center gap-2">
-            <span className="font-semibold text-sm flex-1">重新识别日志</span>
+            <span className="font-semibold text-sm flex-1">机房定位日志</span>
             {reidentifyProgress && (
               <span className="text-xs text-gray-400">{reidentifyProgress.done}/{reidentifyProgress.total}</span>
             )}
@@ -644,23 +661,23 @@ export function PoolTable(props: PoolTableProps) {
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div ref={reidentifyLogBoxRef} className="h-[180px] overflow-y-auto px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
+          <div ref={reidentifyLogBoxRef} className="mx-4 mb-3 h-[264px] overflow-y-auto rounded-lg border border-black/10 dark:border-white/10 px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
             {reidentifyLogs.length === 0 ? (
-              <div className="text-gray-500">正在识别…</div>
+              <div className="text-gray-500">正在定位…</div>
             ) : (
               reidentifyLogs.map((line, i) => (
-                <div key={i} className="whitespace-pre-wrap break-words text-gray-200">{line}</div>
+                <div key={i} className={`whitespace-pre-wrap break-words ${logLineClass(line)}`}>{line}</div>
               ))
             )}
           </div>
         </div>
       )}
 
-      {/* 延迟复测日志：有日志或正在复测时显示，× 关闭后下一轮开始再自动打开 */}
+      {/* 延迟测试日志：有日志或正在测试时显示，× 关闭后下一轮开始再自动打开 */}
       {(retestLogs.length > 0 || preciseRetesting) && retestLogOpen && (
         <div className="border-t border-black/5 dark:border-white/10">
           <div className="px-4 py-2 flex items-center gap-2">
-            <span className="font-semibold text-sm flex-1">延迟复测日志</span>
+            <span className="font-semibold text-sm flex-1">延迟测试日志</span>
             {retestProgress && (
               <span className="text-xs text-gray-400">{retestProgress.done}/{retestProgress.total}</span>
             )}
@@ -668,23 +685,23 @@ export function PoolTable(props: PoolTableProps) {
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div ref={retestLogBoxRef} className="h-[180px] overflow-y-auto px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
+          <div ref={retestLogBoxRef} className="mx-4 mb-3 h-[264px] overflow-y-auto rounded-lg border border-black/10 dark:border-white/10 px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
             {retestLogs.length === 0 ? (
-              <div className="text-gray-500">正在复测…</div>
+              <div className="text-gray-500">正在延迟测试…</div>
             ) : (
               retestLogs.map((line, i) => (
-                <div key={i} className="whitespace-pre-wrap break-words text-gray-200">{line}</div>
+                <div key={i} className={`whitespace-pre-wrap break-words ${logLineClass(line)}`}>{line}</div>
               ))
             )}
           </div>
         </div>
       )}
 
-      {/* 测速日志：有日志或正在测速时显示，× 关闭后下一轮开始再自动打开 */}
+      {/* 速度测试日志：有日志或正在测试时显示，× 关闭后下一轮开始再自动打开 */}
       {(speedLogs.length > 0 || speedProgress) && speedLogOpen && (
         <div className="border-t border-black/5 dark:border-white/10">
           <div className="px-4 py-2 flex items-center gap-2">
-            <span className="font-semibold text-sm flex-1">测速日志</span>
+            <span className="font-semibold text-sm flex-1">速度测试日志</span>
             {speedProgress && (
               <span className="text-xs text-gray-400">{speedProgress.done}/{speedProgress.total}</span>
             )}
@@ -692,17 +709,65 @@ export function PoolTable(props: PoolTableProps) {
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div ref={speedLogBoxRef} className="h-[180px] overflow-y-auto px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
+          <div ref={speedLogBoxRef} className="mx-4 mb-3 h-[264px] overflow-y-auto rounded-lg border border-black/10 dark:border-white/10 px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
             {speedLogs.length === 0 ? (
-              <div className="text-gray-500">正在测速…</div>
+              <div className="text-gray-500">正在速度测试…</div>
             ) : (
               speedLogs.map((line, i) => (
-                <div key={i} className="whitespace-pre-wrap break-words text-gray-200">{line}</div>
+                <div key={i} className={`whitespace-pre-wrap break-words ${logLineClass(line)}`}>{line}</div>
               ))
             )}
           </div>
         </div>
       )}
+
+      {/* 表格上方筛选行（SHU 2026-12-03：延迟填数字上限，速度、丢包率选档，评级点 S/A/B/C；颜色与表内评级徽章一致；筛选同时影响表头全选的范围） */}
+      <div className="px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-black/5 dark:border-white/10 text-xs">
+        <label className="flex items-center gap-1.5 text-gray-500">
+          延迟 ≤
+          <input
+            type="number" min={0} placeholder="不限" value={maxLatency ?? ''}
+            onChange={(e) => { const v = parseInt(e.target.value, 10); setMaxLatency(Number.isFinite(v) ? v : undefined); }}
+            className="ios-input-sm w-20"
+          />
+          ms
+        </label>
+        <span className="flex items-center gap-1.5 text-gray-500">
+          速度 ≥
+          <span className="ios-segmented">
+            {SPEED_FILTERS.map((o) => (
+              <button key={o.label} type="button" aria-pressed={minSpeed === o.value} onClick={() => setMinSpeed(o.value)}>
+                {o.label}{o.value !== undefined ? ' MB/s' : ''}
+              </button>
+            ))}
+          </span>
+        </span>
+        <span className="flex items-center gap-1.5 text-gray-500">
+          丢包率 ≤
+          <span className="ios-segmented">
+            {LOSS_FILTERS.map((o) => (
+              <button key={o.label} type="button" aria-pressed={maxLoss === o.value} onClick={() => setMaxLoss(o.value)}>
+                {o.label}
+              </button>
+            ))}
+          </span>
+        </span>
+        <span className="flex items-center gap-1.5 text-gray-500">
+          评级 ≥
+          <span className="flex gap-1">
+            {RATING_FILTERS.map((o) => (
+              <button
+                key={o.label} type="button" aria-pressed={minRating === o.value} onClick={() => setMinRating(o.value)}
+                className={minRating === o.value
+                  ? `ios-pill ${o.value === undefined ? 'bg-black/10 text-gray-600 dark:bg-white/15 dark:text-gray-200' : ratingColor(o.value)}`
+                  : 'ios-pill bg-black/[0.03] text-gray-400 dark:bg-white/[0.05] dark:text-gray-500'}
+              >
+                {o.label}
+              </button>
+            ))}
+          </span>
+        </span>
+      </div>
 
       {/* 表格：固定高度滚动区，约 10 行 + 表头，表头滚动时固定 */}
       <div className="overflow-auto border-t border-black/5 dark:border-white/10 h-[490px]">
@@ -715,11 +780,11 @@ export function PoolTable(props: PoolTableProps) {
                 : '没有符合筛选条件的 IP。'}
           </div>
         ) : (
-          // 固定列宽的紧凑表格（SHU 2026-12-03 19:39：删操作栏后调间距）：各列定宽、间距均匀，不再随卡片宽度拉伸；操作栏已删，单行「重新识别」挪到机房格里
-          <table className="text-sm min-w-[720px] table-fixed">
+          // 表格撑满卡片宽度（SHU 2026-12-03：右边空白、左边拥挤）：IP 列自适应吃掉剩余宽度，其余列定宽；小屏仍有 720px 底线，可横向滚动；单行「机房定位」在机房格里
+          <table className="text-sm min-w-[720px] w-full table-fixed">
             <colgroup>
               <col className="w-[44px]" />
-              <col className="w-[210px]" />
+              <col />
               <col className="w-[110px]" />
               <col className="w-[78px]" />
               <col className="w-[100px]" />
@@ -787,7 +852,7 @@ export function PoolTable(props: PoolTableProps) {
                     <td className="py-1.5">
                       <span className="font-medium">{it.colo || '—'}</span>
                       <span className="block text-xs leading-tight text-gray-400">{it.country}</span>
-                      {/* 机房未知时单行「重新识别」放这里（操作栏已删） */}
+                      {/* 机房未知时单行「机房定位」放这里（操作栏已删） */}
                       {!it.colo && (
                         <button
                           type="button" className="ios-btn-text !px-0 text-xs"
@@ -795,7 +860,7 @@ export function PoolTable(props: PoolTableProps) {
                           disabled={reidentifying || scanRunning || !agentOnline}
                           title="重新探一次该 IP 的机房"
                         >
-                          重新识别
+                          机房定位
                         </button>
                       )}
                     </td>
@@ -804,14 +869,14 @@ export function PoolTable(props: PoolTableProps) {
                       {it.speedMbps !== undefined
                         ? <>{it.speedMbps.toFixed(1)}<span className="text-gray-400 text-xs"> MB/s</span></>
                         : pending
-                          ? <span className="text-ios-blue text-xs inline-flex items-center gap-1"><Zap className="w-3 h-3" />测速中…</span>
+                          ? <span className="text-ios-blue text-xs inline-flex items-center gap-1"><Zap className="w-3 h-3" />测试中…</span>
                           : '—'}
                     </td>
                     <td className="py-1.5 text-right">{fmt(it.jitterMs, ' ms')}</td>
                     <td className="py-1.5 text-right">{fmt(it.lossPct, '%')}</td>
                     <td className="py-1.5 pr-4 text-right">
                       {it.rating === 0 ? (
-                        <span className="text-gray-400" title="未测任何数据（已清除或未测），复测/测速后恢复">—</span>
+                        <span className="text-gray-400" title="未测任何数据（已清除或未测），延迟测试/速度测试后恢复">—</span>
                       ) : (
                         <span className={`ios-pill ${ratingColor(it.rating)}`} title={ratingGradeLabel(it.rating)}>
                           {it.rating}
@@ -826,7 +891,35 @@ export function PoolTable(props: PoolTableProps) {
         )}
       </div>
       <div className="px-4 py-2.5 text-xs text-gray-400 border-t border-black/5 dark:border-white/10">
-        共 {items.length} 个 IP{filtered.length !== items.length && `，筛选后 ${filtered.length} 个`} · 评级 = 延迟 40% + 速度 30% + 抖动 20% + 丢包 10%，越高越好
+        共 {items.length} 个 IP{filtered.length !== items.length && `，筛选后 ${filtered.length} 个`} · 评级 = 延迟 45% + 速度 30% + 抖动 15% + 丢包 10%，越高越好
+      </div>
+      {/* 池子右下角：已选计数 + 裂变、保存到自定库（SHU 2026-12-03：从工具栏挪下来） */}
+      <div className="px-4 pt-2 pb-3 flex flex-wrap items-center justify-end gap-2 border-t border-black/5 dark:border-white/10">
+        <span className="text-xs text-gray-400">已选 {checked.size} 个（跨库）</span>
+        <button
+          type="button" className="ios-btn-primary !py-1.5 !px-3.5"
+          onClick={onFission}
+          disabled={checked.size === 0}
+        >
+          <Split className="w-4 h-4" /> 裂变
+        </button>
+        {customLibs.length > 0 && (
+          <>
+            <select
+              value={saveTargetLib}
+              onChange={(e) => setSaveTargetLib(e.target.value)}
+              className="ios-input-sm"
+            >
+              <option value="">选择自定库</option>
+              {customLibs.map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
+            </select>
+            <button type="button" className="ios-btn-gray" onClick={handleSaveToLib}>
+              保存已选
+            </button>
+          </>
+        )}
       </div>
     </section>
   );

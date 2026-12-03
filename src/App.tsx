@@ -55,9 +55,9 @@ export default function App() {
   const [fissionOpen, setFissionOpen] = useState(false);
   const [subRefreshKey, setSubRefreshKey] = useState(0);
 
-  // 手动测速队列
+  // 手动速度测试队列
   const [speedPending, setSpeedPending] = useState<Set<string>>(new Set());
-  // 手动测速：暂停/停止（停止清空队列并中断正在跑的 /speed，后端随之停下）
+  // 手动速度测试：暂停/停止（停止清空队列并中断正在跑的 /speed，后端随之停下）
   const speedPausedRef = useRef(false);
   const speedStopRef = useRef(false);
   const speedAbortRef = useRef<AbortController | null>(null);
@@ -210,7 +210,7 @@ export default function App() {
     }, 5000);
   }, [showToast]);
 
-  // ---- 当前自定库保存（防抖，测速更新自定库里的 IP 时用） ----
+  // ---- 当前自定库保存（防抖，速度测试更新自定库里的 IP 时用） ----
   const saveCustomSoon = useCallback(() => {
     const name = currentLibraryRef.current;
     if (name === MAIN_POOL_NAME) return;
@@ -222,7 +222,7 @@ export default function App() {
     }, 5000);
   }, [showToast]);
 
-  // ---- 新扫到的合格 IP 进优选池（只进池，不自动测速，测速手动点） ----
+  // ---- 新扫到的合格 IP 进优选池（只进池，不自动测速度，速度测试手动点） ----
   const handleQualified = useCallback((results: ScanResult[], segTag: string) => {
     const incoming = results.map((r) => ({ ...r, segTag: r.segTag || segTag }));
     setMainPool((prev) => mergePool(prev, incoming));
@@ -230,7 +230,7 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [saveMainPoolSoon]);
 
-  // ---- 手动测速队列（顺序后台跑，每条间隔 2.5 秒、每 10 条再停 20 秒；扫描进行中时暂停） ----
+  // ---- 手动速度测试队列（顺序后台跑，每条间隔 2.5 秒、每 10 条再停 20 秒；扫描进行中时暂停） ----
   function enqueueSpeedTests(items: PoolItem[]) {
     const queue = speedQueueRef.current;
     const queuedKeys = new Set(queue.map((it) => poolKey(it.ip, it.port)));
@@ -269,9 +269,9 @@ export default function App() {
         }
         const baseUrl = agentBaseUrlRef.current;
         if (!baseUrl) {
-          // 后端关了：别再空转，直接清掉队列和进度（否则前面一直显示“测速中”）
+          // 后端关了：别再空转，直接清掉队列和进度（否则前面一直显示“测试中”）
           if (!agentOnlineRef.current) {
-            showToast('本地代理已断开，已停止测速', 'error');
+            showToast('本地代理已断开，已停止速度测试', 'error');
             speedQueueRef.current = [];
             setSpeedPending(new Set());
             setSpeedProgress(null);
@@ -300,7 +300,8 @@ export default function App() {
             saveCustomSoon();
             logLine(`${item.ip}:${item.port} ${res.speedMbps.toFixed(1)} MB/s`);
           } else {
-            logLine(`${item.ip}:${item.port} 测速失败（无速度）`);
+            // 失败行带上 agent 的具体原因（SHU 2026-12-03：429 直接显示“测速限流”，一眼分清是不是限流）
+            logLine(`${item.ip}:${item.port} 速度测试失败（${res.error ?? '无速度'}）`);
           }
         } catch (e) {
           // 点了停止：中断后直接退出，别再按“连续失败”报一次错
@@ -313,9 +314,9 @@ export default function App() {
             await sleep(5000);
             continue;
           }
-          logLine(`${item.ip}:${item.port} 测速失败`);
+          logLine(`${item.ip}:${item.port} 速度测试失败（${e instanceof Error ? e.message : '未知错误'}）`);
           if (consecutiveFailures >= 3) {
-            showToast('测速连续失败，已暂停（可能本地代理断开）', 'error');
+            showToast('速度测试连续失败，已暂停（可能本地代理断开）', 'error');
             speedQueueRef.current = [];
             setSpeedPending(new Set());
             break;
@@ -323,7 +324,7 @@ export default function App() {
         } finally {
           speedAbortRef.current = null;
         }
-        // 队首测完（无论成败都移出），每条间隔 2.5 秒、每 10 条再停 20 秒（SHU 2026-12-03，防测速端限流）
+        // 队首测完（无论成败都移出），每条间隔 2.5 秒、每 10 条再停 20 秒（SHU 2026-12-03，防速度测试端限流）
         speedQueueRef.current = speedQueueRef.current.slice(1);
         setSpeedPending((prev) => {
           const next = new Set(prev);
@@ -342,8 +343,8 @@ export default function App() {
       // 结束记一行：停了还是跑完了，完成数/总数一看就知道
       logLine(
         speedStopRef.current
-          ? `已停止测速：${speedDoneRef.current}/${speedTotalRef.current} 个`
-          : `测速结束：${speedDoneRef.current}/${speedTotalRef.current} 个`,
+          ? `已停止速度测试：${speedDoneRef.current}/${speedTotalRef.current} 个`
+          : `速度测试结束：${speedDoneRef.current}/${speedTotalRef.current} 个`,
       );
       speedWorkerRef.current = false;
       setSpeedProgress(null);
@@ -360,7 +361,7 @@ export default function App() {
     }
   }
 
-  // ---- 精确复测：勾选的 IP 分 3 轮跑，每轮把勾选的从头测一遍（SHU 2026-12-03 定；
+  // ---- 精确延迟测试：勾选的 IP 分 3 轮跑，每轮把勾选的从头测一遍（SHU 2026-12-03 定；
   // 轮次跑法：一个 IP 连跑 3 次样本挤在一起没参照意义，改成每轮全测一遍）；
   // 每 100 个停 20 秒；第一轮跑完就显示延迟，抖动/丢包率等 3 轮跑完再算；
   // 每轮结束存一次库；过程日志写 retestLogs，面板里显示。 ----
@@ -374,14 +375,14 @@ export default function App() {
   const [speedLogs, setSpeedLogs] = useState<string[]>([]);
   const handlePreciseRetest = async () => {
     if (!agentBaseUrl || preciseRetesting) return;
-    // 测勾选的 IP（SHU 2026-12-03：勾了 200 多个，复测只跑前 20 个对不上）：
+    // 测勾选的 IP（SHU 2026-12-03：勾了 200 多个，延迟测试只跑前 20 个对不上）：
     // 目标 = 当前库里已勾选的 IP（勾选本身就是范围；表头全选只勾当前筛选，
-    // 所以筛日本全选后再点复测，测的就是这批日本 IP）；不再要求必须有延迟，
+    // 所以筛日本全选后再点延迟测试，测的就是这批日本 IP）；不再要求必须有延迟，
     // 清过数据的 IP 也能重新测（没延迟的排最后）。
     const targets = [...viewItems]
       .filter((it) => checked.has(poolKey(it.ip, it.port)))
       .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999));
-    if (!targets.length) { showToast('先勾选要复测的 IP', 'info'); return; }
+    if (!targets.length) { showToast('先勾选要延迟测试的 IP', 'info'); return; }
     const total = targets.length * 3;
     setPreciseRetesting(true);
     retestStopRef.current = false;
@@ -413,8 +414,8 @@ export default function App() {
         setRetestProgress({ done: attempted, total, round });
         for (const item of targets) {
           if (retestStopRef.current) { stopped = true; break; }
-          if (scanRunningRef.current) { showToast('扫描进行中，已停止复测', 'info'); stopped = true; break; }
-          if (!agentOnlineRef.current) { showToast('本地代理已断开，已停止复测', 'error'); stopped = true; break; }
+          if (scanRunningRef.current) { showToast('扫描进行中，已停止延迟测试', 'info'); stopped = true; break; }
+          if (!agentOnlineRef.current) { showToast('本地代理已断开，已停止延迟测试', 'error'); stopped = true; break; }
           if (retestPausedRef.current) {
             if (!(await waitWhilePaused(retestPausedRef, retestStopRef, true))) { stopped = true; break; }
           }
@@ -465,7 +466,7 @@ export default function App() {
           } catch (e) {
             // 点了停止：中断后直接退出；后端关了（连不上）：也直接停，别把剩下的一直跑完
             if (retestStopRef.current) { stopped = true; break; }
-            if (e instanceof TypeError) { showToast('本地代理连接失败，已停止复测', 'error'); stopped = true; break; }
+            if (e instanceof TypeError) { showToast('本地代理连接失败，已停止延迟测试', 'error'); stopped = true; break; }
             // 单个失败记一轮丢包（AGENT_BUSY、超时等），继续下一个
             failedRounds.set(key, (failedRounds.get(key) ?? 0) + 1);
             logLine(`${item.ip}:${item.port} 第${round}轮 失败（记一轮丢包）`);
@@ -489,10 +490,10 @@ export default function App() {
       await saveNow();
       const done = samples.size;
       logLine(
-        stopped ? `已停止复测：${done}/${targets.length} 个已更新（第 ${stopRound} 轮）` : `精确复测完成：${done}/${targets.length} 个已更新（3 轮）`,
+        stopped ? `已停止延迟测试：${done}/${targets.length} 个已更新（第 ${stopRound} 轮）` : `精确延迟测试完成：${done}/${targets.length} 个已更新（3 轮）`,
       );
       showToast(
-        stopped ? `已停止复测：${done}/${targets.length} 个已更新（第 ${stopRound} 轮）` : `精确复测完成：${done}/${targets.length} 个已更新（3 轮）`,
+        stopped ? `已停止延迟测试：${done}/${targets.length} 个已更新（第 ${stopRound} 轮）` : `精确延迟测试完成：${done}/${targets.length} 个已更新（3 轮）`,
         stopped ? 'info' : 'success',
       );
     } finally {
@@ -504,7 +505,7 @@ export default function App() {
     }
   };
 
-  // 复测暂停 / 停止：停止中断正在跑的 /latency
+  // 延迟测试暂停 / 停止：停止中断正在跑的 /latency
   const toggleRetestPause = () => {
     if (!preciseRetesting) return;
     const next = !retestPausedRef.current;
@@ -519,7 +520,7 @@ export default function App() {
     retestAbortRef.current?.abort();
   };
 
-  // ---- 重新识别机房：对机房未知的 IP 逐个调 /probe 重拿机房（手动，无重试） ----
+  // ---- 机房定位：对机房未知的 IP 逐个调 /probe 重拿机房（手动，无重试） ----
   const [reidentifying, setReidentifying] = useState(false);
   const [reidentifyProgress, setReidentifyProgress] = useState<{ done: number; total: number } | null>(null);
   const [reidentifyLogs, setReidentifyLogs] = useState<string[]>([]);
@@ -529,7 +530,7 @@ export default function App() {
   const reidentifyAbortRef = useRef<AbortController | null>(null);
   const handleReidentifyColo = async (items: PoolItem[]) => {
     if (!agentBaseUrl || reidentifying) return;
-    if (scanRunningRef.current) { showToast('扫描进行中，请等扫描结束再识别', 'info'); return; }
+    if (scanRunningRef.current) { showToast('扫描进行中，请等扫描结束再定位', 'info'); return; }
     const targets = items.filter((it) => !it.colo);
     if (!targets.length) { showToast('没有机房未知的 IP', 'info'); return; }
     setReidentifying(true);
@@ -550,21 +551,21 @@ export default function App() {
     let stopped = false;
     try {
       for (const item of targets) {
-        if (reidentifyStopRef.current) { stopped = true; logLine('已停止识别'); break; }
+        if (reidentifyStopRef.current) { stopped = true; logLine('已停止机房定位'); break; }
         if (scanRunningRef.current) {
-          showToast('扫描进行中，已停止识别', 'info');
-          logLine(`${item.ip}:${item.port} → 扫描开始，已停止识别`);
+          showToast('扫描进行中，已停止机房定位', 'info');
+          logLine(`${item.ip}:${item.port} → 扫描开始，已停止机房定位`);
           stopped = true;
           break;
         }
         if (!agentOnlineRef.current) {
-          showToast('本地代理已断开，已停止识别', 'error');
-          logLine('本地代理已断开，已停止识别');
+          showToast('本地代理已断开，已停止机房定位', 'error');
+          logLine('本地代理已断开，已停止机房定位');
           stopped = true;
           break;
         }
         if (reidentifyPausedRef.current) {
-          if (!(await waitWhilePaused(reidentifyPausedRef, reidentifyStopRef, true))) { stopped = true; logLine('已停止识别'); break; }
+          if (!(await waitWhilePaused(reidentifyPausedRef, reidentifyStopRef, true))) { stopped = true; logLine('已停止机房定位'); break; }
         }
         const key = poolKey(item.ip, item.port);
         const controller = new AbortController();
@@ -586,23 +587,23 @@ export default function App() {
           } else if (res.ok) {
             // 握手通了但 trace 还是没拿到机房
             stillUnknown++;
-            logLine(`${item.ip}:${item.port} → 仍未识别到机房`);
+            logLine(`${item.ip}:${item.port} → 仍未定位到机房`);
           } else {
             failed++;
             logLine(`${item.ip}:${item.port} → 探针失败`);
           }
         } catch (e) {
           // 点了停止：中断后直接退出；后端关了（连不上）：也直接停，别把剩下的一直跑完
-          if (reidentifyStopRef.current) { stopped = true; logLine(`${item.ip}:${item.port} → 已停止识别`); break; }
+          if (reidentifyStopRef.current) { stopped = true; logLine(`${item.ip}:${item.port} → 已停止机房定位`); break; }
           if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
-            showToast('扫描进行中，请等扫描结束再识别', 'info');
-            logLine(`${item.ip}:${item.port} → 扫描进行中，已停止识别`);
+            showToast('扫描进行中，请等扫描结束再定位', 'info');
+            logLine(`${item.ip}:${item.port} → 扫描进行中，已停止机房定位`);
             stopped = true;
             break;
           }
           if (e instanceof TypeError) {
-            showToast('本地代理连接失败，已停止识别', 'error');
-            logLine('本地代理连接失败，已停止识别');
+            showToast('本地代理连接失败，已停止机房定位', 'error');
+            logLine('本地代理连接失败，已停止机房定位');
             stopped = true;
             break;
           }
@@ -611,7 +612,7 @@ export default function App() {
         } finally {
           reidentifyAbortRef.current = null;
         }
-        if (reidentifyStopRef.current) { stopped = true; logLine('已停止识别'); break; }
+        if (reidentifyStopRef.current) { stopped = true; logLine('已停止机房定位'); break; }
         bumpDone();
         await sleep(500);
       }
@@ -619,10 +620,10 @@ export default function App() {
         saveMainPoolSoon();
         saveCustomSoon();
       }
-      const parts = [`识别到机房 ${updated} 个`];
-      if (stillUnknown > 0) parts.push(`${stillUnknown} 个仍未识别到`);
+      const parts = [`定位到机房 ${updated} 个`];
+      if (stillUnknown > 0) parts.push(`${stillUnknown} 个仍未定位到`);
       if (failed > 0) parts.push(`${failed} 个探针失败`);
-      showToast(stopped ? `已停止识别：${parts.join('，')}` : `重新识别机房完成：${parts.join('，')}`, stopped ? 'info' : updated > 0 ? 'success' : 'info');
+      showToast(stopped ? `已停止机房定位：${parts.join('，')}` : `机房定位完成：${parts.join('，')}`, stopped ? 'info' : updated > 0 ? 'success' : 'info');
     } finally {
       setReidentifying(false);
       reidentifyPausedRef.current = false;
@@ -631,7 +632,7 @@ export default function App() {
     }
   };
 
-  // 重新识别暂停 / 停止：停止中断正在跑的 /probe，后端随之停下
+  // 机房定位暂停 / 停止：停止中断正在跑的 /probe，后端随之停下
   const toggleReidentifyPause = () => {
     if (!reidentifying) return;
     const next = !reidentifyPausedRef.current;
@@ -646,14 +647,14 @@ export default function App() {
     reidentifyAbortRef.current?.abort();
   };
 
-  // ---- 批量测速：勾选的 IP 手动测速，复用测速队列顺序跑 ----
+  // ---- 批量速度测试：勾选的 IP 手动测速度，复用速度测试队列顺序跑 ----
   const handleBatchSpeedTest = () => {
     if (!agentBaseUrl) { showToast('本地代理未连接', 'error'); return; }
     if (speedPending.size > 0) return;
     const targets = [...viewItems]
       .filter((it) => checked.has(poolKey(it.ip, it.port)))
       .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999));
-    if (!targets.length) { showToast('先勾选要测速的 IP', 'info'); return; }
+    if (!targets.length) { showToast('先勾选要速度测试的 IP', 'info'); return; }
     speedStopRef.current = false;
     speedPausedRef.current = false;
     setSpeedPaused(false);
@@ -662,10 +663,10 @@ export default function App() {
     setSpeedProgress({ done: 0, total: targets.length });
     setSpeedLogs([]);
     enqueueSpeedTests(targets);
-    showToast(`已加入测速队列：${targets.length} 个`, 'success');
+    showToast(`已加入速度测试队列：${targets.length} 个`, 'success');
   };
 
-  // 测速暂停 / 停止：停止立刻清空队列并中断正在跑的 /speed
+  // 速度测试暂停 / 停止：停止立刻清空队列并中断正在跑的 /speed
   const toggleSpeedPause = () => {
     if (!speedProgress) return;
     const next = !speedPausedRef.current;
@@ -681,7 +682,7 @@ export default function App() {
     speedQueueRef.current = [];
     setSpeedPending(new Set());
     setSpeedProgress(null);
-    showToast('已停止测速', 'info');
+    showToast('已停止速度测试', 'info');
   };
 
   // ---- 勾选 ----
@@ -730,7 +731,7 @@ export default function App() {
     showToast(`已删除 ${items.length} 个 IP`, 'success');
   };
 
-  // ---- 清除实测数据：勾选 IP 的延迟/抖动/丢包/速度/评级清掉，回到未测状态（IP 本身和机房保留，可再复测/测速） ----
+  // ---- 清除实测数据：勾选 IP 的延迟/抖动/丢包/速度/评级清掉，回到未测状态（IP 本身和机房保留，可再延迟测试/速度测试） ----
   const handleClearMeasuredData = async (items: PoolItem[]) => {
     const keys = new Set(items.map((it) => poolKey(it.ip, it.port)));
     const clear = (prev: PoolItem[]) => prev.map((it) =>
@@ -815,7 +816,7 @@ export default function App() {
             <p className="text-xs text-gray-400 truncate">
               {agentOnline
                 ? `本地代理已连接（${agentBaseUrl}${agentVersion ? ` · v${agentVersion}` : ''}）`
-                : '本地代理未连接：扫描、测速需要先启动本地代理（默认端口 13335）'}
+                : '本地代理未连接：扫描、速度测试需要先启动本地代理（默认端口 13335）'}
             </p>
           </div>
           <button

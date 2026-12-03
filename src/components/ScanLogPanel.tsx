@@ -94,7 +94,8 @@ export function ScanLogPanel({ agentBaseUrl, active, embedded }: ScanLogPanelPro
             <div
               ref={boxRef}
               onScroll={onScroll}
-              className="h-[400px] overflow-y-auto px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5"
+              // 日志框美化（SHU 2026-12-03：全局同类日志框统一——圆角悬浮框，与池子三个任务日志同款）
+              className="mx-4 mb-3 h-[400px] overflow-y-auto rounded-lg border border-black/10 dark:border-white/10 px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5"
             >
               {lines.map((l, i) => (
                 <div key={i} className="flex gap-2 whitespace-pre-wrap break-words">

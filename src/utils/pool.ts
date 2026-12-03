@@ -115,12 +115,13 @@ export function groupPoolByCountry(items: PoolItem[]): { country: string; count:
   return out;
 }
 
-/** 池子筛选：国家（多选） + 延迟上限 + 评级下限 + 速度下限 */
+/** 池子筛选：国家（多选） + 延迟上限 + 评级下限 + 速度下限 + 丢包率上限 */
 export interface PoolFilter {
   countries?: string[]; // 不传 = 全部；传空数组 = 一个都不显示（全不勾）
   maxLatency?: number; // 空 = 不限
   minRating?: number; // 空 = 不限
   minSpeedMbps?: number; // 空 = 不限；有下限时只留测过速且达标的
+  maxLossPct?: number; // 空 = 不限；有上限时只留丢包率 ≤ 该值的（未测丢包率的也算不达标）
 }
 
 export function filterPool(items: PoolItem[], f: PoolFilter): PoolItem[] {
@@ -129,6 +130,7 @@ export function filterPool(items: PoolItem[], f: PoolFilter): PoolItem[] {
     if (f.maxLatency !== undefined && (it.latencyMs === undefined || it.latencyMs > f.maxLatency)) return false;
     if (f.minRating !== undefined && it.rating < f.minRating) return false;
     if (f.minSpeedMbps !== undefined && (it.speedMbps === undefined || it.speedMbps < f.minSpeedMbps)) return false;
+    if (f.maxLossPct !== undefined && (it.lossPct === undefined || it.lossPct > f.maxLossPct)) return false;
     return true;
   });
 }
