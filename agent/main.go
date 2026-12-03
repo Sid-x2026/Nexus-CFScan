@@ -992,7 +992,7 @@ func handleLatency(w http.ResponseWriter, r *http.Request) {
 
 // handleSpeed: POST /speed — single IP/port download speed test.
 // Downloads via ip:port with SNI = the speed URL's own host
-// (speed.cloudflare.com). 窗口测速（参考 CFData-WEB runWindowedSpeedTest）：
+// (speed.ahstshu.eu.cc). 窗口测速（参考 CFData-WEB runWindowedSpeedTest）：
 // 不再下固定 5MB——慢速/被限速的边缘下不完就报 context deadline exceeded，
 // 改为 6 秒窗口内能下多少算多少，按字节数/时间算速度。慢速报低速，
 // 只有 6 秒内 0 字节才算失败。整体须小于前端 /speed 的 15 s 超时，后端先回。
@@ -1019,7 +1019,7 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	}
 	speedURL := strings.TrimSpace(req.SpeedURL)
 	if speedURL == "" || speedURL == "auto" {
-		speedURL = "https://speed.cloudflare.com/__down?bytes=99999999"
+		speedURL = "https://speed.ahstshu.eu.cc/speedtest-100mb.bin"
 	}
 	// 窗口测速不用固定总时长：建连用 dialTimeout，读数用 6 秒窗口，
 	// 整体由下面 client.Timeout（14 s）兜底，须小于前端 /speed 的 15 s 超时。
@@ -1027,9 +1027,9 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	if req.TimeoutMs > 0 && time.Duration(req.TimeoutMs)*time.Millisecond < dialTimeout {
 		dialTimeout = time.Duration(req.TimeoutMs) * time.Millisecond
 	}
-	// SNI 必须用测速地址自己的域名：文件在测速地址自己的域名上（speed.cloudflare.com 的 __down 接口），
+	// SNI 必须用测速地址自己的域名：文件在测速地址自己的域名上（自家 R2 100MB 文件），
 	// 拿探针域名（节点域名）当 SNI 会把请求指到节点那边去，文件不存在，全都失败。
-	speedHost := "speed.cloudflare.com"
+	speedHost := "speed.ahstshu.eu.cc"
 	if u, err := url.Parse(speedURL); err == nil && u.Hostname() != "" {
 		speedHost = u.Hostname()
 	}

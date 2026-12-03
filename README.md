@@ -47,7 +47,7 @@ Cloudflare 优选 IP 扫描、评级、裂变订阅工具。主界面是「优�
 - 部署：Cloudflare Pages（GitHub 仓库自动部署）。
 - 后端：Pages Functions + KV（绑定名 `IP_KV`）。
 - 本地代理：Go 小服务（默认 `127.0.0.1:13335`，占用自动 +1 至 13344），负责扫描、探针、延迟、测速；v2 另需代理支持 `GET /logs`（实时扫描日志）。
-- 测速地址：`https://speed.cloudflare.com/__down?bytes=99999999`（CF 官方测速接口，约 100MB，6 秒窗口读数；自家 Pages 的 20MB 文件已停用）。
+- 测速地址：`https://speed.ahstshu.eu.cc/speedtest-100mb.bin`（自家 R2 100MB 文件，不限流；6 秒窗口读数；speed.cloudflare.com 测 30 个左右就限流，已弃用；自家 Pages 的 20MB 文件太小、测不准，也已停用）。
 
 ## 部署
 
