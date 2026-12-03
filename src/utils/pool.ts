@@ -8,7 +8,6 @@ import type { ScanResult } from './scanner';
 import { getSceneResults, getScenes, saveResults, deleteScene } from '../api';
 
 export const MAIN_POOL_NAME = '优选池';
-export const MAX_POOL_SIZE = 2000;
 
 /** 池子里的一条 IP 记录 */
 export interface PoolItem extends ScanResult {
@@ -75,16 +74,8 @@ export function mergePool(oldItems: PoolItem[], incoming: ScanResult[]): PoolIte
     .filter((it): it is PoolItem => it !== undefined);
   const old = Array.from(map.values()).filter((it) => !freshKeySet.has(poolKey(it.ip, it.port)));
   const all = [...fresh, ...old];
-  if (all.length <= MAX_POOL_SIZE) return all;
-  // 超上限：新进来的全留；老的只留评级最高的，保住好 IP 不被新 IP 挤掉
-  // （不按最老截——老的好 IP 评级高，截掉就亏了）。
-  const keepOldCount = Math.max(0, MAX_POOL_SIZE - fresh.length);
-  const keptOld = [...old]
-    .sort((a, b) => b.rating - a.rating)
-    .slice(0, keepOldCount);
-  const keptOldSet = new Set(keptOld.map((it) => poolKey(it.ip, it.port)));
-  const orderedOld = old.filter((it) => keptOldSet.has(poolKey(it.ip, it.port)));
-  return [...fresh, ...orderedOld];
+  // 池子无上限：新老全部保留，不截断（2026-12-03 SHU 定）。
+  return all;
 }
 
 /** 从 KV 读一个库 */
