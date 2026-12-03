@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Trash2, Split, Plus, Gauge, ChevronDown, ChevronUp, Pencil, X, Zap, Copy, MapPin,
+  Pause, Play, Square,
 } from 'lucide-react';
 import {
   MAIN_POOL_NAME, groupPoolByCountry, filterPool,
@@ -29,11 +30,22 @@ interface PoolTableProps {
   onFission: () => void;
   onPreciseRetest: () => void;
   preciseRetesting: boolean;
+  retestProgress: { done: number; total: number } | null;
+  retestPaused: boolean;
+  onRetestPauseToggle: () => void;
+  onRetestStop: () => void;
   onBatchSpeedTest: () => void;
+  speedProgress: { done: number; total: number } | null;
+  speedPaused: boolean;
+  onSpeedPauseToggle: () => void;
+  onSpeedStop: () => void;
   /** 重新识别机房：对机房未知的行逐个调 /probe 重拿机房（手动，无重试） */
   onReidentifyColo: (items: PoolItem[]) => void;
   reidentifying: boolean;
   reidentifyProgress: { done: number; total: number } | null;
+  reidentifyPaused: boolean;
+  onReidentifyPauseToggle: () => void;
+  onReidentifyStop: () => void;
   reidentifyLogs: string[];
   scanRunning: boolean;
   agentOnline: boolean;
@@ -50,8 +62,11 @@ export function PoolTable(props: PoolTableProps) {
     onCreateLibrary, onRenameLibrary, onDeleteLibrary,
     checked, onToggleCheck, onToggleCheckAll, onDeleteItems,
     onSaveToLibrary, onFission, onPreciseRetest, preciseRetesting,
-    onBatchSpeedTest, onReidentifyColo, reidentifying,
-    reidentifyProgress, reidentifyLogs,
+    retestProgress, retestPaused, onRetestPauseToggle, onRetestStop,
+    onBatchSpeedTest, speedProgress, speedPaused, onSpeedPauseToggle, onSpeedStop,
+    onReidentifyColo, reidentifying,
+    reidentifyProgress, reidentifyPaused, onReidentifyPauseToggle, onReidentifyStop,
+    reidentifyLogs,
     scanRunning, agentOnline, speedPending, toast,
   } = props;
 
@@ -79,12 +94,43 @@ export function PoolTable(props: PoolTableProps) {
   const customLibs = libraryNames.filter((n) => n !== MAIN_POOL_NAME);
   const countryGroups = useMemo(() => groupPoolByCountry(items), [items]);
 
+  // 地区多选是显式勾选：勾上的才显示，全不勾就不显示。
+  // 首次加载默认全选；之后新出现的地区自动勾上；切库时已勾的同名地区保持勾选。
+  const prevCountryNamesRef = useRef<string[]>([]);
+  const countriesInitRef = useRef(false);
+  useEffect(() => {
+    const names = countryGroups.map((g) => g.country);
+    const prevNames = prevCountryNamesRef.current;
+    prevCountryNamesRef.current = names;
+    if (!countriesInitRef.current) {
+      if (names.length > 0) {
+        countriesInitRef.current = true;
+        setCountries((prev) => (prev.length === 0 ? names : prev));
+      }
+      return;
+    }
+    setCountries((prev) => {
+      const kept = prev.filter((n) => names.includes(n));
+      const added = prev.length === 0 ? [] : names.filter((n) => !prevNames.includes(n));
+      if (added.length === 0 && kept.length === prev.length) return prev;
+      return [...kept, ...added];
+    });
+  }, [countryGroups]);
+  // 初始化完成前先按全部显示，避免刚加载出来闪一下“未勾选任何地区”
+  // （init 翻转总伴随一次 setCountries 触发重渲染，memo 依赖这两项就够了）
+  const displayCountries = useMemo(
+    () => (countriesInitRef.current ? countries : countryGroups.map((g) => g.country)),
+    [countries, countryGroups],
+  );
+  const allRegionsChecked = countryGroups.length > 0
+    && displayCountries.length === countryGroups.length;
+
   const filtered = useMemo(() => filterPool(items, {
-    countries: countries.length > 0 ? countries : undefined,
+    countries: displayCountries,
     maxLatency: maxLatency ? parseInt(maxLatency, 10) : undefined,
     minRating,
     minSpeedMbps: minSpeed,
-  }), [items, countries, maxLatency, minRating, minSpeed]);
+  }), [items, displayCountries, maxLatency, minRating, minSpeed]);
 
   // 表头排序：只对筛选后的 filtered 做一份拷贝再排，不改动 filtered 本身。
   // 缺失值（没测过速、抖动/丢包率为空）无论升序降序都排最后面。
@@ -202,9 +248,18 @@ export function PoolTable(props: PoolTableProps) {
     handleLibraryChange(customLibs[0]);
   };
 
-  // 地区多选：点一下勾选/取消，全不勾 = 全部
+  // 地区多选：点一下勾选/取消；全不勾 = 一个都不显示
   const toggleCountry = (c: string) => {
-    setCountries((prev) => (prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]));
+    setCountries((prev) => {
+      const base = countriesInitRef.current ? prev : countryGroups.map((g) => g.country);
+      return base.includes(c) ? base.filter((x) => x !== c) : [...base, c];
+    });
+  };
+
+  // 「全部」：没全选时点一下自动勾选所有地区；已全选时再点一下全部取消
+  const handleSelectAllRegions = () => {
+    const names = countryGroups.map((g) => g.country);
+    setCountries(allRegionsChecked ? [] : names);
   };
 
   const handleCreateLib = () => {
@@ -257,14 +312,15 @@ export function PoolTable(props: PoolTableProps) {
     }
   };
 
-  // 地区 pills（直显，不用下拉）：「全部」重置 + 各地区 checkbox pill，复用 countries 多选语义
+  // 地区 pills（直显，不用下拉）：「全部」一键勾选所有地区 + 各地区 checkbox pill
   const regionPills = (
     <div className="flex flex-wrap items-center gap-2">
       <button
         type="button"
-        onClick={() => setCountries([])}
+        onClick={handleSelectAllRegions}
+        title={allRegionsChecked ? '点击取消勾选所有地区' : '点击勾选所有地区'}
         className={`rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap transition-colors ${
-          countries.length === 0
+          allRegionsChecked
             ? 'bg-ios-blue text-white'
             : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
         }`}
@@ -279,7 +335,7 @@ export function PoolTable(props: PoolTableProps) {
         >
           <input
             type="checkbox"
-            checked={countries.includes(g.country)}
+            checked={displayCountries.includes(g.country)}
             onChange={() => toggleCountry(g.country)}
             className="w-4 h-4 accent-[#007AFF]"
           />
@@ -288,6 +344,30 @@ export function PoolTable(props: PoolTableProps) {
       ))}
     </div>
   );
+
+  // 进行中的池子任务（重新识别 / 延迟复测 / 测速）：进度条 + 暂停/停止
+  const activeTasks: {
+    key: string; label: string; progress: { done: number; total: number };
+    paused: boolean; onPause: () => void; onStop: () => void;
+  }[] = [];
+  if (reidentifying && reidentifyProgress) {
+    activeTasks.push({
+      key: 'reidentify', label: '重新识别', progress: reidentifyProgress,
+      paused: reidentifyPaused, onPause: onReidentifyPauseToggle, onStop: onReidentifyStop,
+    });
+  }
+  if (preciseRetesting && retestProgress) {
+    activeTasks.push({
+      key: 'retest', label: '延迟复测', progress: retestProgress,
+      paused: retestPaused, onPause: onRetestPauseToggle, onStop: onRetestStop,
+    });
+  }
+  if (speedProgress && speedPending.size > 0) {
+    activeTasks.push({
+      key: 'speed', label: '测速', progress: speedProgress,
+      paused: speedPaused, onPause: onSpeedPauseToggle, onStop: onSpeedStop,
+    });
+  }
 
   return (
     <section className="ios-card overflow-hidden">
@@ -325,12 +405,14 @@ export function PoolTable(props: PoolTableProps) {
             管理库
           </button>
         </div>
-        {/* 直显区（不用下拉）：主库看地区 pills，自定库看库 pills + 该库地区 pills */}
+        {/* 直显区（不用下拉）：地区 pills 永远在 tabs 下方第一行（主库/自定库位置一致），
+            自定库的库 pills 在第二行 */}
         <div className="mt-3 space-y-2">
           {libraryName === MAIN_POOL_NAME ? (
             regionPills
           ) : (
             <>
+              {regionPills}
               <div className="flex flex-wrap items-center gap-2">
                 {customLibs.length === 0 ? (
                   <span className="text-xs text-gray-400">暂无自定库，去「管理库」新建</span>
@@ -351,7 +433,6 @@ export function PoolTable(props: PoolTableProps) {
                   ))
                 )}
               </div>
-              {regionPills}
             </>
           )}
         </div>
@@ -570,6 +651,41 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       </div>
 
+      {/* 任务进度条：重新识别 / 延迟复测 / 测速进行中时显示，和扫描进度条一样，带暂停/停止 */}
+      {activeTasks.length > 0 && (
+        <div className="px-4 pb-3 space-y-2 border-t border-black/5 dark:border-white/10 pt-3">
+          {activeTasks.map((t) => {
+            const pct = t.progress.total > 0
+              ? Math.round((t.progress.done / t.progress.total) * 100)
+              : 0;
+            return (
+              <div key={t.key} className="flex items-center gap-2">
+                <span className="text-xs text-gray-500 whitespace-nowrap w-14">{t.label}</span>
+                <div className="flex-1 h-2 rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                  <div className="h-full bg-ios-blue transition-all" style={{ width: `${pct}%` }} />
+                </div>
+                <span className="text-xs text-gray-400 whitespace-nowrap">
+                  已完成 {t.progress.done}/{t.progress.total} 个（{pct}%）
+                </span>
+                <button
+                  type="button" className="ios-btn-gray !py-1 !px-2.5"
+                  onClick={t.onPause} title={t.paused ? '继续' : '暂停（当前这条跑完后停住）'}
+                >
+                  {t.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                  {t.paused ? '继续' : '暂停'}
+                </button>
+                <button
+                  type="button" className="ios-btn-gray !py-1 !px-2.5"
+                  onClick={t.onStop} title="停止（正在跑的这条也会立刻中断，后端随之停下）"
+                >
+                  <Square className="w-3.5 h-3.5" /> 停止
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* 重新识别日志：有日志或正在识别时显示，× 关闭后下一轮开始再自动打开 */}
       {(reidentifyLogs.length > 0 || reidentifying) && reidentifyLogOpen && (
         <div className="border-t border-black/5 dark:border-white/10">
@@ -600,7 +716,9 @@ export function PoolTable(props: PoolTableProps) {
           <div className="px-4 py-10 text-center text-sm text-gray-400">
             {items.length === 0
               ? '池子还是空的。去上面「发现新 IP」扫一段，合格的会自动进来。'
-              : '没有符合筛选条件的 IP。'}
+              : displayCountries.length === 0
+                ? '未勾选任何地区，点上面的「全部」重新勾选。'
+                : '没有符合筛选条件的 IP。'}
           </div>
         ) : (
           <table className="w-full text-sm min-w-[720px]">

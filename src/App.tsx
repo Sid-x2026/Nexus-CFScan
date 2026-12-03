@@ -57,10 +57,19 @@ export default function App() {
 
   // 手动测速队列
   const [speedPending, setSpeedPending] = useState<Set<string>>(new Set());
+  // 手动测速：暂停/停止（停止清空队列并中断正在跑的 /speed，后端随之停下）
+  const speedPausedRef = useRef(false);
+  const speedStopRef = useRef(false);
+  const speedAbortRef = useRef<AbortController | null>(null);
+  const speedTotalRef = useRef(0);
+  const speedDoneRef = useRef(0);
+  const [speedProgress, setSpeedProgress] = useState<{ done: number; total: number } | null>(null);
+  const [speedPaused, setSpeedPaused] = useState(false);
   const speedQueueRef = useRef<PoolItem[]>([]);
   const speedWorkerRef = useRef(false);
   const scanRunningRef = useRef(false);
   const agentBaseUrlRef = useRef<string | null>(null);
+  const agentOnlineRef = useRef(false);
   const mainPoolRef = useRef<PoolItem[]>([]);
   const customItemsRef = useRef<PoolItem[]>([]);
   const currentLibraryRef = useRef<string>(MAIN_POOL_NAME);
@@ -69,11 +78,26 @@ export default function App() {
 
   scanRunningRef.current = scanRunning;
   agentBaseUrlRef.current = agentBaseUrl;
+  agentOnlineRef.current = agentOnline;
   mainPoolRef.current = mainPool;
   customItemsRef.current = customItems;
   currentLibraryRef.current = currentLibrary;
 
   const viewItems = currentLibrary === MAIN_POOL_NAME ? mainPool : customItems;
+
+  // 暂停等待：返回 false 表示该停了（点了停止 / 代理断开；breakOnScan 时扫描开始也停）
+  const waitWhilePaused = async (
+    pausedRef: { current: boolean },
+    stopRef: { current: boolean },
+    breakOnScan: boolean,
+  ): Promise<boolean> => {
+    while (pausedRef.current) {
+      if (stopRef.current || !agentOnlineRef.current) return false;
+      if (breakOnScan && scanRunningRef.current) return false;
+      await sleep(300);
+    }
+    return true;
+  };
 
   // ---- 主题 ----
   useEffect(() => {
@@ -207,6 +231,12 @@ export default function App() {
     let consecutiveFailures = 0;
     try {
       while (speedQueueRef.current.length > 0) {
+        // 点了停止：立刻退出（队列已在 stopSpeed 里清空）
+        if (speedStopRef.current) break;
+        // 点了暂停：等在这里，停止 / 代理断开可打断；扫描开始不打断，等扫描结束
+        if (speedPausedRef.current) {
+          if (!(await waitWhilePaused(speedPausedRef, speedStopRef, false))) break;
+        }
         // 扫描进行中时暂停，等扫描结束再测（agent 同一时间只跑一个任务）
         if (scanRunningRef.current) {
           await sleep(5000);
@@ -214,15 +244,25 @@ export default function App() {
         }
         const baseUrl = agentBaseUrlRef.current;
         if (!baseUrl) {
+          // 后端关了：别再空转，直接清掉队列和进度（否则前面一直显示“测速中”）
+          if (!agentOnlineRef.current) {
+            showToast('本地代理已断开，已停止测速', 'error');
+            speedQueueRef.current = [];
+            setSpeedPending(new Set());
+            setSpeedProgress(null);
+            break;
+          }
           await sleep(5000);
           continue;
         }
         const item = speedQueueRef.current[0];
         const key = poolKey(item.ip, item.port);
+        const controller = new AbortController();
+        speedAbortRef.current = controller;
         try {
           const res = await speedSingle(baseUrl, {
             host: item.ip, ip: item.ip, port: item.port, speedUrl: SPEED_URL,
-          });
+          }, controller.signal);
           consecutiveFailures = 0;
           if (res.ok && res.speedMbps !== undefined) {
             // 主库和自定库都按 key 更新（同一 IP 可能同时在两个库里）
@@ -235,6 +275,8 @@ export default function App() {
             saveCustomSoon();
           }
         } catch (e) {
+          // 点了停止：中断后直接退出，别再按“连续失败”报一次错
+          if (speedStopRef.current) break;
           consecutiveFailures++;
           if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
             // agent 正忙（在扫），等一会儿再试，不计入失败
@@ -248,6 +290,8 @@ export default function App() {
             setSpeedPending(new Set());
             break;
           }
+        } finally {
+          speedAbortRef.current = null;
         }
         // 队首测完（无论成败都移出），隔 2 秒再测下一个（防测速端限流）
         speedQueueRef.current = speedQueueRef.current.slice(1);
@@ -256,10 +300,15 @@ export default function App() {
           next.delete(key);
           return next;
         });
+        speedDoneRef.current += 1;
+        setSpeedProgress({ done: speedDoneRef.current, total: speedTotalRef.current });
         if (speedQueueRef.current.length > 0) await sleep(2000);
       }
     } finally {
       speedWorkerRef.current = false;
+      setSpeedProgress(null);
+      speedDoneRef.current = 0;
+      speedTotalRef.current = 0;
       // 队列跑空时把库最终状态存一次
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveLibrary(MAIN_POOL_NAME, mainPoolRef.current).catch(() => undefined);
@@ -273,6 +322,11 @@ export default function App() {
 
   // ---- 精确复测：池子顶部 20 个（按延迟）跑 3 轮延迟，补抖动、丢包率 ----
   const [preciseRetesting, setPreciseRetesting] = useState(false);
+  const [retestProgress, setRetestProgress] = useState<{ done: number; total: number } | null>(null);
+  const [retestPaused, setRetestPaused] = useState(false);
+  const retestPausedRef = useRef(false);
+  const retestStopRef = useRef(false);
+  const retestAbortRef = useRef<AbortController | null>(null);
   const handlePreciseRetest = async () => {
     if (!agentBaseUrl || preciseRetesting) return;
     const top = [...viewItems]
@@ -281,14 +335,27 @@ export default function App() {
       .slice(0, 20);
     if (!top.length) { showToast('池子里没有可复测的 IP', 'info'); return; }
     setPreciseRetesting(true);
+    retestStopRef.current = false;
+    retestPausedRef.current = false;
+    setRetestPaused(false);
+    setRetestProgress({ done: 0, total: top.length });
     let done = 0;
+    let attempted = 0;
+    let stopped = false;
     try {
       for (const item of top) {
-        if (scanRunningRef.current) { showToast('扫描进行中，已停止复测', 'info'); break; }
+        if (retestStopRef.current) { stopped = true; break; }
+        if (scanRunningRef.current) { showToast('扫描进行中，已停止复测', 'info'); stopped = true; break; }
+        if (!agentOnlineRef.current) { showToast('本地代理已断开，已停止复测', 'error'); stopped = true; break; }
+        if (retestPausedRef.current) {
+          if (!(await waitWhilePaused(retestPausedRef, retestStopRef, true))) { stopped = true; break; }
+        }
+        const controller = new AbortController();
+        retestAbortRef.current = controller;
         try {
           const res = await latencySingle(agentBaseUrl, {
             host: item.ip, ip: item.ip, port: item.port, rounds: 3, timeoutMs: 3000,
-          });
+          }, controller.signal);
           if (res.ok) {
             const updated: PoolItem = toPoolItem({
               ...item,
@@ -308,9 +375,17 @@ export default function App() {
             }
             done++;
           }
-        } catch {
-          // 单个失败跳过
+        } catch (e) {
+          // 点了停止：中断后直接退出；后端关了（连不上）：也直接停，别把剩下的一直跑完
+          if (retestStopRef.current) { stopped = true; break; }
+          if (e instanceof TypeError) { showToast('本地代理连接失败，已停止复测', 'error'); stopped = true; break; }
+          // 单个失败跳过（AGENT_BUSY、超时等）
+        } finally {
+          retestAbortRef.current = null;
         }
+        if (retestStopRef.current) { stopped = true; break; }
+        attempted++;
+        setRetestProgress({ done: attempted, total: top.length });
         await sleep(500);
       }
       // 存库
@@ -319,22 +394,51 @@ export default function App() {
       } else {
         await saveLibrary(currentLibrary, customItems).catch(() => undefined);
       }
-      showToast(`精确复测完成：${done}/${top.length} 个已更新`, 'success');
+      showToast(
+        stopped ? `已停止复测：${done}/${top.length} 个已更新` : `精确复测完成：${done}/${top.length} 个已更新`,
+        stopped ? 'info' : 'success',
+      );
     } finally {
       setPreciseRetesting(false);
+      setRetestProgress(null);
+      retestPausedRef.current = false;
+      retestStopRef.current = false;
+      setRetestPaused(false);
     }
+  };
+
+  // 复测暂停 / 停止：停止中断正在跑的 /latency
+  const toggleRetestPause = () => {
+    if (!preciseRetesting) return;
+    const next = !retestPausedRef.current;
+    retestPausedRef.current = next;
+    setRetestPaused(next);
+  };
+  const stopRetest = () => {
+    if (!preciseRetesting) return;
+    retestStopRef.current = true;
+    retestPausedRef.current = false;
+    setRetestPaused(false);
+    retestAbortRef.current?.abort();
   };
 
   // ---- 重新识别机房：对机房未知的 IP 逐个调 /probe 重拿机房（手动，无重试） ----
   const [reidentifying, setReidentifying] = useState(false);
   const [reidentifyProgress, setReidentifyProgress] = useState<{ done: number; total: number } | null>(null);
   const [reidentifyLogs, setReidentifyLogs] = useState<string[]>([]);
+  const [reidentifyPaused, setReidentifyPaused] = useState(false);
+  const reidentifyPausedRef = useRef(false);
+  const reidentifyStopRef = useRef(false);
+  const reidentifyAbortRef = useRef<AbortController | null>(null);
   const handleReidentifyColo = async (items: PoolItem[]) => {
     if (!agentBaseUrl || reidentifying) return;
     if (scanRunningRef.current) { showToast('扫描进行中，请等扫描结束再识别', 'info'); return; }
     const targets = items.filter((it) => !it.colo);
     if (!targets.length) { showToast('没有机房未知的 IP', 'info'); return; }
     setReidentifying(true);
+    reidentifyStopRef.current = false;
+    reidentifyPausedRef.current = false;
+    setReidentifyPaused(false);
     setReidentifyProgress({ done: 0, total: targets.length });
     setReidentifyLogs([]);
     // 日志由前端在每次探针返回时直接记（agent 的 /probe 只在失败时写日志，成功的不写）
@@ -346,18 +450,32 @@ export default function App() {
     let updated = 0;
     let stillUnknown = 0;
     let failed = 0;
+    let stopped = false;
     try {
       for (const item of targets) {
+        if (reidentifyStopRef.current) { stopped = true; logLine('已停止识别'); break; }
         if (scanRunningRef.current) {
           showToast('扫描进行中，已停止识别', 'info');
           logLine(`${item.ip}:${item.port} → 扫描开始，已停止识别`);
+          stopped = true;
           break;
         }
+        if (!agentOnlineRef.current) {
+          showToast('本地代理已断开，已停止识别', 'error');
+          logLine('本地代理已断开，已停止识别');
+          stopped = true;
+          break;
+        }
+        if (reidentifyPausedRef.current) {
+          if (!(await waitWhilePaused(reidentifyPausedRef, reidentifyStopRef, true))) { stopped = true; logLine('已停止识别'); break; }
+        }
         const key = poolKey(item.ip, item.port);
+        const controller = new AbortController();
+        reidentifyAbortRef.current = controller;
         try {
           const res = await probeSingle(agentBaseUrl, {
             host: item.ip, ip: item.ip, port: item.port, probeHost: settings.probeHost.trim(),
-          });
+          }, controller.signal);
           if (res.ok && res.colo) {
             // toPoolItem 按新机房重算国家和地区；country 传 undefined 强制重算（别留旧的「未知」）
             const next: PoolItem = toPoolItem({ ...item, colo: res.colo, country: undefined });
@@ -377,14 +495,26 @@ export default function App() {
             logLine(`${item.ip}:${item.port} → 探针失败`);
           }
         } catch (e) {
+          // 点了停止：中断后直接退出；后端关了（连不上）：也直接停，别把剩下的一直跑完
+          if (reidentifyStopRef.current) { stopped = true; logLine(`${item.ip}:${item.port} → 已停止识别`); break; }
           if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
             showToast('扫描进行中，请等扫描结束再识别', 'info');
             logLine(`${item.ip}:${item.port} → 扫描进行中，已停止识别`);
+            stopped = true;
+            break;
+          }
+          if (e instanceof TypeError) {
+            showToast('本地代理连接失败，已停止识别', 'error');
+            logLine('本地代理连接失败，已停止识别');
+            stopped = true;
             break;
           }
           failed++;
           logLine(`${item.ip}:${item.port} → 探针失败`);
+        } finally {
+          reidentifyAbortRef.current = null;
         }
+        if (reidentifyStopRef.current) { stopped = true; logLine('已停止识别'); break; }
         bumpDone();
         await sleep(500);
       }
@@ -395,10 +525,28 @@ export default function App() {
       const parts = [`识别到机房 ${updated} 个`];
       if (stillUnknown > 0) parts.push(`${stillUnknown} 个仍未识别到`);
       if (failed > 0) parts.push(`${failed} 个探针失败`);
-      showToast(`重新识别机房完成：${parts.join('，')}`, updated > 0 ? 'success' : 'info');
+      showToast(stopped ? `已停止识别：${parts.join('，')}` : `重新识别机房完成：${parts.join('，')}`, stopped ? 'info' : updated > 0 ? 'success' : 'info');
     } finally {
       setReidentifying(false);
+      reidentifyPausedRef.current = false;
+      reidentifyStopRef.current = false;
+      setReidentifyPaused(false);
     }
+  };
+
+  // 重新识别暂停 / 停止：停止中断正在跑的 /probe，后端随之停下
+  const toggleReidentifyPause = () => {
+    if (!reidentifying) return;
+    const next = !reidentifyPausedRef.current;
+    reidentifyPausedRef.current = next;
+    setReidentifyPaused(next);
+  };
+  const stopReidentify = () => {
+    if (!reidentifying) return;
+    reidentifyStopRef.current = true;
+    reidentifyPausedRef.current = false;
+    setReidentifyPaused(false);
+    reidentifyAbortRef.current?.abort();
   };
 
   // ---- 批量测速：池子顶部 20 个（按延迟）手动测速，复用测速队列顺序跑 ----
@@ -410,8 +558,33 @@ export default function App() {
       .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999))
       .slice(0, 20);
     if (!top.length) { showToast('池子里没有可测速的 IP', 'info'); return; }
+    speedStopRef.current = false;
+    speedPausedRef.current = false;
+    setSpeedPaused(false);
+    speedTotalRef.current = top.length;
+    speedDoneRef.current = 0;
+    setSpeedProgress({ done: 0, total: top.length });
     enqueueSpeedTests(top);
     showToast(`已加入测速队列：${top.length} 个`, 'success');
+  };
+
+  // 测速暂停 / 停止：停止立刻清空队列并中断正在跑的 /speed
+  const toggleSpeedPause = () => {
+    if (!speedProgress) return;
+    const next = !speedPausedRef.current;
+    speedPausedRef.current = next;
+    setSpeedPaused(next);
+  };
+  const stopSpeed = () => {
+    if (!speedProgress) return;
+    speedStopRef.current = true;
+    speedPausedRef.current = false;
+    setSpeedPaused(false);
+    speedAbortRef.current?.abort();
+    speedQueueRef.current = [];
+    setSpeedPending(new Set());
+    setSpeedProgress(null);
+    showToast('已停止测速', 'info');
   };
 
   // ---- 勾选 ----
@@ -583,10 +756,21 @@ export default function App() {
             onFission={() => setFissionOpen(true)}
             onPreciseRetest={handlePreciseRetest}
             preciseRetesting={preciseRetesting}
+            retestProgress={retestProgress}
+            retestPaused={retestPaused}
+            onRetestPauseToggle={toggleRetestPause}
+            onRetestStop={stopRetest}
             onBatchSpeedTest={handleBatchSpeedTest}
+            speedProgress={speedProgress}
+            speedPaused={speedPaused}
+            onSpeedPauseToggle={toggleSpeedPause}
+            onSpeedStop={stopSpeed}
             onReidentifyColo={handleReidentifyColo}
             reidentifying={reidentifying}
             reidentifyProgress={reidentifyProgress}
+            reidentifyPaused={reidentifyPaused}
+            onReidentifyPauseToggle={toggleReidentifyPause}
+            onReidentifyStop={stopReidentify}
             reidentifyLogs={reidentifyLogs}
             scanRunning={scanRunning}
             agentOnline={agentOnline}

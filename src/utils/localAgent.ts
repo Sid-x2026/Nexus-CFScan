@@ -137,10 +137,14 @@ async function agentFetch(
     baseUrl: string,
     path: string,
     init: RequestInit = {},
-    timeoutMs = 4000
+    timeoutMs = 4000,
+    // 停止任务时传进来：外部一 abort，正在跑的请求立刻断开，后端随之停下
+    externalSignal?: AbortSignal
 ): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     try {
         const headers: Record<string, string> = {
             'Content-Type': 'application/json',
@@ -149,6 +153,7 @@ async function agentFetch(
         return await fetch(`${baseUrl}${path}`, { ...init, headers, signal: controller.signal });
     } finally {
         clearTimeout(timer);
+        externalSignal?.removeEventListener('abort', onExternalAbort);
     }
 }
 
@@ -284,27 +289,27 @@ export interface SingleTestReq {
 /** 后端 409（整轮扫描进行中）时抛出的错误标识，调用方据此提示“请等扫描结束再测” */
 export const AGENT_BUSY_ERROR = 'AGENT_BUSY';
 
-async function singleTest<T>(baseUrl: string, path: '/probe' | '/speed' | '/latency', req: SingleTestReq, timeoutMs: number): Promise<T> {
+async function singleTest<T>(baseUrl: string, path: '/probe' | '/speed' | '/latency', req: SingleTestReq, timeoutMs: number, signal?: AbortSignal): Promise<T> {
     const res = await agentFetch(baseUrl, path, {
         method: 'POST',
         body: JSON.stringify(req),
-    }, timeoutMs);
+    }, timeoutMs, signal);
     if (res.status === 409) throw new Error(AGENT_BUSY_ERROR);
     if (!res.ok) throw new Error(`请求失败（HTTP ${res.status}）`);
     return (await res.json()) as T;
 }
 
 /** 单条连通性探针：用 probeHost 当 SNI 连一次该 IP:端口，读 /cdn-cgi/trace */
-export async function probeSingle(baseUrl: string, req: SingleTestReq): Promise<SingleProbeResult> {
-    return singleTest<SingleProbeResult>(baseUrl, '/probe', req, 12000);
+export async function probeSingle(baseUrl: string, req: SingleTestReq, signal?: AbortSignal): Promise<SingleProbeResult> {
+    return singleTest<SingleProbeResult>(baseUrl, '/probe', req, 12000, signal);
 }
 
 /** 单条下载测速：经该 IP:端口下载测速文件，最多约 10 MB 或 14 秒 */
-export async function speedSingle(baseUrl: string, req: SingleTestReq): Promise<SingleSpeedResult> {
-    return singleTest<SingleSpeedResult>(baseUrl, '/speed', req, 15000);
+export async function speedSingle(baseUrl: string, req: SingleTestReq, signal?: AbortSignal): Promise<SingleSpeedResult> {
+    return singleTest<SingleSpeedResult>(baseUrl, '/speed', req, 15000, signal);
 }
 
 /** 单条真延迟复测：按扫描轮次（默认 3 轮）重测该 IP:端口，返回最好一次延迟与丢包/抖动，不过滤 */
-export async function latencySingle(baseUrl: string, req: SingleTestReq): Promise<SingleLatencyResult> {
-    return singleTest<SingleLatencyResult>(baseUrl, '/latency', req, 30000);
+export async function latencySingle(baseUrl: string, req: SingleTestReq, signal?: AbortSignal): Promise<SingleLatencyResult> {
+    return singleTest<SingleLatencyResult>(baseUrl, '/latency', req, 30000, signal);
 }
