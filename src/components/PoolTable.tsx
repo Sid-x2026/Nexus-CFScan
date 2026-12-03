@@ -10,7 +10,7 @@ import {
   MAIN_POOL_NAME, groupPoolByCountry, filterPool,
   poolKey, type PoolItem,
 } from '../utils/pool';
-import { ratingGradeLabel, ratingColor } from '../utils/rating';
+import { ratingGrade, ratingGradeLabel, ratingColor } from '../utils/rating';
 import type { ToastFn } from './Discover';
 
 interface PoolTableProps {
@@ -67,14 +67,14 @@ function logLineClass(line: string): string {
   return 'text-gray-200';
 }
 
-// 评级筛选档位（SHU 2026-12-03：评级按 S/A/B/C 分档，颜色与表内评级徽章一致；
-// C 级是 <75 分，下限取 1 表示“有评级就行”，0 = 未评级不计入）
-const RATING_FILTERS: { label: string; value: number | undefined }[] = [
-  { label: '不限', value: undefined },
-  { label: 'S', value: 95 },
-  { label: 'A', value: 85 },
-  { label: 'B', value: 75 },
-  { label: 'C', value: 1 },
+// 评级筛选档位（SHU 2026-12-03：点哪个等级只显示那个等级的 IP，不是 ≥；
+// S ≥95，A 85–94，B 75–84，C 1–74（有评级）；0 = 未评级，不计入任何档）
+const RATING_FILTERS: { label: string; min: number | undefined; max: number | undefined }[] = [
+  { label: '不限', min: undefined, max: undefined },
+  { label: 'S', min: 95, max: undefined },
+  { label: 'A', min: 85, max: 95 },
+  { label: 'B', min: 75, max: 85 },
+  { label: 'C', min: 1, max: 75 },
 ];
 
 export function PoolTable(props: PoolTableProps) {
@@ -162,6 +162,7 @@ export function PoolTable(props: PoolTableProps) {
   const [minSpeed, setMinSpeed] = useState<number | undefined>(undefined);
   const [maxLoss, setMaxLoss] = useState<number | undefined>(undefined);
   const [minRating, setMinRating] = useState<number | undefined>(undefined);
+  const [maxRating, setMaxRating] = useState<number | undefined>(undefined);
   // 按序号范围勾选（SHU 2026-12-03：序号是当前视图内的行号，从 1 开始）
   const [rangeFrom, setRangeFrom] = useState<number | undefined>(undefined);
   const [rangeTo, setRangeTo] = useState<number | undefined>(undefined);
@@ -169,9 +170,10 @@ export function PoolTable(props: PoolTableProps) {
     countries: displayCountries,
     maxLatency,
     minRating,
+    maxRating,
     minSpeedMbps: minSpeed,
     maxLossPct: maxLoss,
-  }), [items, displayCountries, maxLatency, minRating, minSpeed, maxLoss]);
+  }), [items, displayCountries, maxLatency, minRating, maxRating, minSpeed, maxLoss]);
 
   // 表头排序：只对筛选后的 filtered 做一份拷贝再排，不改动 filtered 本身。
   // 缺失值（没测过速、抖动/丢包率为空）无论升序降序都排最后面。
@@ -561,7 +563,7 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
-      {/* 工具栏（SHU 2026-12-03：左侧靠边放删除、清除数据、复制；右侧放延迟测试、速度测试、机房定位；已选计数、裂变、保存到自定库挪到池子右下角；已选计数同时在工具栏中间显示一份，勾选时不用翻到底部看） */}
+      {/* 工具栏（SHU 2026-12-03：左侧靠边放删除、清除数据、复制；右侧放延迟测试、速度测试、机房定位；已选计数在表头 IP 旁边，裂变、保存到自定库在池子右下角） */}
       <div className="px-4 pb-2 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10 pt-3">
         <div className="flex gap-2 flex-wrap">
           <button type="button" className="ios-btn-danger" onClick={handleDeleteSelected} disabled={checked.size === 0}>
@@ -584,7 +586,6 @@ export function PoolTable(props: PoolTableProps) {
             <Copy className="w-4 h-4" /> 复制
           </button>
         </div>
-        <span className="flex-1 text-center text-sm text-gray-500">已选 {checked.size} 个（跨库）</span>
         <div className="flex gap-2 ml-auto flex-wrap">
           <button
             type="button" className="ios-btn-gray"
@@ -772,13 +773,13 @@ export function PoolTable(props: PoolTableProps) {
           %
         </label>
         <span className="flex items-center gap-1.5 text-gray-500">
-          评级 ≥
+          评级
           <span className="flex gap-1">
             {RATING_FILTERS.map((o) => (
               <button
-                key={o.label} type="button" aria-pressed={minRating === o.value} onClick={() => setMinRating(o.value)}
-                className={minRating === o.value
-                  ? `ios-pill ${o.value === undefined ? 'bg-black/10 text-gray-600 dark:bg-white/15 dark:text-gray-200' : ratingColor(o.value)}`
+                key={o.label} type="button" aria-pressed={minRating === o.min} onClick={() => { setMinRating(o.min); setMaxRating(o.max); }}
+                className={minRating === o.min
+                  ? `ios-pill ${o.min === undefined ? 'bg-black/10 text-gray-600 dark:bg-white/15 dark:text-gray-200' : ratingColor(o.min)}`
                   : 'ios-pill bg-black/[0.03] text-gray-400 dark:bg-white/[0.05] dark:text-gray-500'}
               >
                 {o.label}
@@ -799,25 +800,25 @@ export function PoolTable(props: PoolTableProps) {
                 : '没有符合筛选条件的 IP。'}
           </div>
         ) : (
-          // 表格撑满卡片宽度 + 参考对方扫描结果表美化（SHU 2026-12-03）：最左一列序号（56px，当前视图内的行号；44px 时「序号」两个字会折行）；IP 列固定两个 IP 宽（240px），其余列平分剩余宽度（序号、勾选框各 56/44px 除外）；小屏仍有 720px 底线，可横向滚动；行高加大、隔行浅底、IP 蓝、延迟绿、表头浅灰底；机房/国家分两列；端口单独一列（可排序）
+          // 表格撑满卡片宽度 + 参考对方扫描结果表美化（SHU 2026-12-03）：列宽全部定死（序号 56、勾选 44、IP 240、端口 70、机房 80、国家 70、延迟 110、速度 120、抖动 110、丢包率 90、评级 90；机房/国家/端口窄一点，延迟/速度/抖动按数字长度放宽）；数字列（端口/延迟/速度/抖动/丢包率/评级）居中显示；小屏仍有 720px 底线，可横向滚动；行高加大、隔行浅底、IP 蓝、延迟绿、表头浅灰底；机房/国家分两列；端口单独一列（可排序）
           <table className="text-sm min-w-[720px] w-full table-fixed">
             <colgroup>
               <col className="w-[56px]" />
               <col className="w-[44px]" />
               <col className="w-[240px]" />
-              <col />
-              <col />
-              <col />
-              <col />
-              <col />
-              <col />
-              <col />
-              <col />
+              <col className="w-[70px]" />
+              <col className="w-[80px]" />
+              <col className="w-[70px]" />
+              <col className="w-[110px]" />
+              <col className="w-[120px]" />
+              <col className="w-[110px]" />
+              <col className="w-[90px]" />
+              <col className="w-[90px]" />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-[#F5F7FA] dark:bg-[#2C2C2E]">
               <tr className="text-left text-sm text-gray-400 border-b border-black/5 dark:border-white/10">
                 <th className="pl-4 py-2 text-center">序号</th>
-                <th className="py-2">
+                <th className="py-2 text-center">
                   {/* 全选：表头第一列，行内勾选框正上方；勾的是当前筛选后的全部 IP（SHU 2026-12-03 19:38） */}
                   <input
                     type="checkbox"
@@ -831,28 +832,28 @@ export function PoolTable(props: PoolTableProps) {
                   IP{sortKey === 'ip' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                   {checked.size > 0 && <span className="ml-2 text-xs font-normal text-gray-400">已选 {checked.size} 个</span>}
                 </th>
-                <th className="py-2 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('port')} title="点击按端口排序">
-                  端口{sortKey === 'port' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                <th className="py-2 text-center cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('port')} title="点击按端口排序">
+                  <span className="inline-block w-3.5 text-center">{sortKey === 'port' ? (sortDir === 'asc' ? '▲' : '▼') : ''}</span>端口<span className="inline-block w-3.5" />
                 </th>
                 <th className="py-2 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('colo')} title="点击按机房排序">
                   机房{sortKey === 'colo' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
                 <th className="py-2">国家</th>
-                {/* 右对齐列的排序箭头放标题前面：箭头在后会把右对齐的标题往左顶，点排序就错位（SHU 2026-12-03）；左对齐列（IP/端口/机房）箭头在后，标题贴左不动 */}
-                <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('latency')} title="点击按延迟排序">
-                  {sortKey === 'latency' && (sortDir === 'asc' ? '▲ ' : '▼ ')}延迟
+                {/* 居中列的排序箭头左右各留一个等宽空位（SHU 2026-12-03）：箭头只占一边会把居中的标题顶偏，点排序就错位；两边对称，标题永远居中不动；左对齐列（IP/机房）箭头在后，标题贴左不动 */}
+                <th className="py-2 text-center cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('latency')} title="点击按延迟排序">
+                  <span className="inline-block w-3.5 text-center">{sortKey === 'latency' ? (sortDir === 'asc' ? '▲' : '▼') : ''}</span>延迟<span className="inline-block w-3.5" />
                 </th>
-                <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('speed')} title="点击按速度排序">
-                  {sortKey === 'speed' && (sortDir === 'asc' ? '▲ ' : '▼ ')}速度
+                <th className="py-2 text-center cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('speed')} title="点击按速度排序">
+                  <span className="inline-block w-3.5 text-center">{sortKey === 'speed' ? (sortDir === 'asc' ? '▲' : '▼') : ''}</span>速度<span className="inline-block w-3.5" />
                 </th>
-                <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('jitter')} title="点击按抖动排序">
-                  {sortKey === 'jitter' && (sortDir === 'asc' ? '▲ ' : '▼ ')}抖动
+                <th className="py-2 text-center cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('jitter')} title="点击按抖动排序">
+                  <span className="inline-block w-3.5 text-center">{sortKey === 'jitter' ? (sortDir === 'asc' ? '▲' : '▼') : ''}</span>抖动<span className="inline-block w-3.5" />
                 </th>
-                <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('loss')} title="点击按丢包率排序">
-                  {sortKey === 'loss' && (sortDir === 'asc' ? '▲ ' : '▼ ')}丢包率
+                <th className="py-2 text-center cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('loss')} title="点击按丢包率排序">
+                  <span className="inline-block w-3.5 text-center">{sortKey === 'loss' ? (sortDir === 'asc' ? '▲' : '▼') : ''}</span>丢包率<span className="inline-block w-3.5" />
                 </th>
-                <th className="py-2 pr-4 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('rating')} title="点击按评级排序">
-                  {sortKey === 'rating' && (sortDir === 'asc' ? '▲ ' : '▼ ')}评级
+                <th className="py-2 text-center cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('rating')} title="点击按评级排序">
+                  <span className="inline-block w-3.5 text-center">{sortKey === 'rating' ? (sortDir === 'asc' ? '▲' : '▼') : ''}</span>评级<span className="inline-block w-3.5" />
                 </th>
               </tr>
             </thead>
@@ -864,7 +865,7 @@ export function PoolTable(props: PoolTableProps) {
                 return (
                   <tr key={key} className={`border-b border-black/5 dark:border-white/5 hover:bg-black/[0.02] dark:hover:bg-white/[0.03] ${idx % 2 === 1 ? 'bg-[#F5F7FA] dark:bg-white/[0.02]' : ''}`}>
                     <td className="pl-4 py-2.5 text-center text-gray-400">{idx + 1}</td>
-                    <td className="py-2.5">
+                    <td className="py-2.5 text-center">
                       <input
                         type="checkbox"
                         checked={isChecked}
@@ -875,27 +876,27 @@ export function PoolTable(props: PoolTableProps) {
                     <td className="py-2.5 font-mono text-[13px] text-ios-blue">
                       {it.ip}
                     </td>
-                    <td className="py-2.5 font-mono text-[13px]">{it.port}</td>
+                    <td className="py-2.5 font-mono text-[13px] text-center">{it.port}</td>
                     <td className="py-2.5">
                       <span className="font-medium">{it.colo || '—'}</span>
                     </td>
                     <td className="py-2.5">{it.country}</td>
-                    <td className="py-2.5 text-right">{it.latencyMs === undefined ? <span className="text-gray-400">—</span> : <span className="text-[#1f9d43]">{fmtMs(it.latencyMs)}ms</span>}</td>
-                    <td className="py-2.5 text-right">
+                    <td className="py-2.5 text-center">{it.latencyMs === undefined ? <span className="text-gray-400">—</span> : <span className="text-[#1f9d43]">{fmtMs(it.latencyMs)}ms</span>}</td>
+                    <td className="py-2.5 text-center">
                       {it.speedMbps !== undefined
                         ? <>{it.speedMbps.toFixed(1)}<span className="text-gray-400"> MB/s</span></>
                         : pending
                           ? <span className="text-ios-blue text-xs inline-flex items-center gap-1"><Zap className="w-3 h-3" />测试中…</span>
                           : '—'}
                     </td>
-                    <td className="py-2.5 text-right">{fmt(it.jitterMs, ' ms')}</td>
-                    <td className="py-2.5 text-right">{it.lossPct === undefined ? '—' : `${Math.round(it.lossPct * 10) / 10}%`}</td>
-                    <td className="py-2.5 pr-4 text-right">
+                    <td className="py-2.5 text-center">{fmt(it.jitterMs, ' ms')}</td>
+                    <td className="py-2.5 text-center">{it.lossPct === undefined ? '—' : `${Math.round(it.lossPct * 10) / 10}%`}</td>
+                    <td className="py-2.5 text-center">
                       {it.rating === 0 ? (
                         <span className="text-gray-400" title="未测任何数据（已清除或未测），延迟测试/速度测试后恢复">—</span>
                       ) : (
                         <span className={`ios-pill ${ratingColor(it.rating)}`} title={ratingGradeLabel(it.rating)}>
-                          {it.rating}
+                          {ratingGrade(it.rating)} {it.rating}
                         </span>
                       )}
                     </td>

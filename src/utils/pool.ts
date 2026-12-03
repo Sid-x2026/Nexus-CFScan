@@ -119,7 +119,8 @@ export function groupPoolByCountry(items: PoolItem[]): { country: string; count:
 export interface PoolFilter {
   countries?: string[]; // 不传 = 全部；传空数组 = 一个都不显示（全不勾）
   maxLatency?: number; // 空 = 不限
-  minRating?: number; // 空 = 不限
+  minRating?: number; // 空 = 不限；与 maxRating 一起表示等级区间 [min, max)
+  maxRating?: number; // 空 = 无上限（S 级用）
   minSpeedMbps?: number; // 空 = 不限；有下限时只留测过速且达标的
   maxLossPct?: number; // 空 = 不限；有上限时只留丢包率 ≤ 该值的（未测丢包率的也算不达标）
 }
@@ -129,6 +130,7 @@ export function filterPool(items: PoolItem[], f: PoolFilter): PoolItem[] {
     if (f.countries && !f.countries.includes(it.country)) return false;
     if (f.maxLatency !== undefined && (it.latencyMs === undefined || it.latencyMs > f.maxLatency)) return false;
     if (f.minRating !== undefined && it.rating < f.minRating) return false;
+    if (f.maxRating !== undefined && it.rating >= f.maxRating) return false;
     if (f.minSpeedMbps !== undefined && (it.speedMbps === undefined || it.speedMbps < f.minSpeedMbps)) return false;
     // 丢包率按显示值（1 位小数）比：存的是 33.333… 这样的浮点，显示 33.3%，输 33.3 就该含进来
     if (f.maxLossPct !== undefined && (it.lossPct === undefined || Math.round(it.lossPct * 10) / 10 > f.maxLossPct)) return false;
