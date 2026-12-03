@@ -82,6 +82,23 @@ body {
   @apply border-[#38383A] bg-[#2C2C2E] text-gray-100 placeholder:text-gray-500;
 }
 
+/* 数字输入框去掉上下小箭头（SHU 2026-12-03：输入框里不需要这个功能） */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* 筛选行里的输入框和按钮收矮一点（SHU 2026-12-03：输入框太高了；只收这一行，别处不动） */
+.pool-filter .ios-input-sm,
+.pool-filter .ios-btn-gray {
+  @apply py-1 text-xs;
+}
+
 /* iOS 胶囊徽章 */
 .ios-pill {
   @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold;

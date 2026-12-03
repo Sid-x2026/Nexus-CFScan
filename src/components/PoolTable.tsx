@@ -721,7 +721,7 @@ export function PoolTable(props: PoolTableProps) {
       )}
 
       {/* 表格上方筛选行（SHU 2026-12-03：延迟、速度、丢包率填数字，评级点 S/A/B/C；颜色与表内评级徽章一致；筛选同时影响表头全选的范围；左侧是按序号范围勾选，序号是当前视图内的行号） */}
-      <div className="px-4 py-2.5 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-black/5 dark:border-white/10 text-xs">
+      <div className="pool-filter px-4 py-2.5 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-black/5 dark:border-white/10 text-xs">
         <span className="mr-auto flex items-center gap-1.5 text-gray-500">
           序号 从
           <input
@@ -799,10 +799,10 @@ export function PoolTable(props: PoolTableProps) {
                 : '没有符合筛选条件的 IP。'}
           </div>
         ) : (
-          // 表格撑满卡片宽度 + 参考对方扫描结果表美化（SHU 2026-12-03）：最左一列序号（44px，当前视图内的行号）；IP 列固定两个 IP 宽（240px），其余列平分剩余宽度（序号、勾选框各 44px 除外）；小屏仍有 720px 底线，可横向滚动；行高加大、隔行浅底、IP 蓝、延迟绿、表头浅灰底；机房/国家分两列；端口单独一列（可排序）
+          // 表格撑满卡片宽度 + 参考对方扫描结果表美化（SHU 2026-12-03）：最左一列序号（56px，当前视图内的行号；44px 时「序号」两个字会折行）；IP 列固定两个 IP 宽（240px），其余列平分剩余宽度（序号、勾选框各 56/44px 除外）；小屏仍有 720px 底线，可横向滚动；行高加大、隔行浅底、IP 蓝、延迟绿、表头浅灰底；机房/国家分两列；端口单独一列（可排序）
           <table className="text-sm min-w-[720px] w-full table-fixed">
             <colgroup>
-              <col className="w-[44px]" />
+              <col className="w-[56px]" />
               <col className="w-[44px]" />
               <col className="w-[240px]" />
               <col />
@@ -829,6 +829,7 @@ export function PoolTable(props: PoolTableProps) {
                 </th>
                 <th className="py-2 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('ip')} title="点击按 IP 排序">
                   IP{sortKey === 'ip' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                  {checked.size > 0 && <span className="ml-2 text-xs font-normal text-gray-400">已选 {checked.size} 个</span>}
                 </th>
                 <th className="py-2 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('port')} title="点击按端口排序">
                   端口{sortKey === 'port' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
@@ -837,20 +838,21 @@ export function PoolTable(props: PoolTableProps) {
                   机房{sortKey === 'colo' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
                 <th className="py-2">国家</th>
+                {/* 右对齐列的排序箭头放标题前面：箭头在后会把右对齐的标题往左顶，点排序就错位（SHU 2026-12-03）；左对齐列（IP/端口/机房）箭头在后，标题贴左不动 */}
                 <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('latency')} title="点击按延迟排序">
-                  延迟{sortKey === 'latency' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                  {sortKey === 'latency' && (sortDir === 'asc' ? '▲ ' : '▼ ')}延迟
                 </th>
                 <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('speed')} title="点击按速度排序">
-                  速度{sortKey === 'speed' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                  {sortKey === 'speed' && (sortDir === 'asc' ? '▲ ' : '▼ ')}速度
                 </th>
                 <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('jitter')} title="点击按抖动排序">
-                  抖动{sortKey === 'jitter' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                  {sortKey === 'jitter' && (sortDir === 'asc' ? '▲ ' : '▼ ')}抖动
                 </th>
                 <th className="py-2 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('loss')} title="点击按丢包率排序">
-                  丢包率{sortKey === 'loss' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                  {sortKey === 'loss' && (sortDir === 'asc' ? '▲ ' : '▼ ')}丢包率
                 </th>
                 <th className="py-2 pr-4 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('rating')} title="点击按评级排序">
-                  评级{sortKey === 'rating' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                  {sortKey === 'rating' && (sortDir === 'asc' ? '▲ ' : '▼ ')}评级
                 </th>
               </tr>
             </thead>
@@ -907,9 +909,8 @@ export function PoolTable(props: PoolTableProps) {
       <div className="px-4 py-2.5 text-xs text-gray-400 border-t border-black/5 dark:border-white/10">
         共 {items.length} 个 IP{filtered.length !== items.length && `，筛选后 ${filtered.length} 个`} · 评级 = 延迟 45% + 速度 30% + 抖动 15% + 丢包 10%，越高越好
       </div>
-      {/* 池子右下角：已选计数 + 裂变、保存到自定库（SHU 2026-12-03：从工具栏挪下来） */}
+      {/* 池子右下角：裂变、保存到自定库（SHU 2026-12-03：从工具栏挪下来；已选计数不在这里显示，改放表头 IP 旁边） */}
       <div className="px-4 pt-2 pb-3 flex flex-wrap items-center justify-end gap-2 border-t border-black/5 dark:border-white/10">
-        <span className="text-xs text-gray-400">已选 {checked.size} 个（跨库）</span>
         <button
           type="button" className="ios-btn-primary !py-1.5 !px-3.5"
           onClick={onFission}
