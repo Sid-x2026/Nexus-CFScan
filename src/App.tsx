@@ -324,7 +324,7 @@ export default function App() {
         } finally {
           speedAbortRef.current = null;
         }
-        // 队首测完（无论成败都移出），间隔分档（SHU 2026-12-03：每条 3 秒、每 5 条 10 秒、每 20 条 20 秒、每 50 条 1 分钟，防速度测试端限流；50 是 20 和 5 的倍数，先判 50 再判 20 再判 5）
+        // 队首测完（无论成败都移出），每条间隔 500ms（SHU 2026-12-04：测速改自家 R2 文件后不再限流，分档长停取消，只留 500ms 让连接缓一下）
         speedQueueRef.current = speedQueueRef.current.slice(1);
         setSpeedPending((prev) => {
           const next = new Set(prev);
@@ -334,10 +334,7 @@ export default function App() {
         speedDoneRef.current += 1;
         setSpeedProgress({ done: speedDoneRef.current, total: speedTotalRef.current });
         if (speedQueueRef.current.length > 0) {
-          const done = speedDoneRef.current;
-          const gapMs = done % 50 === 0 ? 60000 : done % 20 === 0 ? 20000 : done % 5 === 0 ? 10000 : 3000;
-          if (gapMs > 3000) logLine(`已测 ${done} 个，间隔 ${gapMs / 1000} 秒…`);
-          await sleepGap(gapMs, speedPausedRef, speedStopRef, false);
+          await sleepGap(500, speedPausedRef, speedStopRef, false);
         }
       }
     } finally {
