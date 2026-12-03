@@ -267,6 +267,8 @@ export interface SingleSpeedResult {
 export interface SingleLatencyResult {
     ok: boolean;
     latency?: number;
+    /** 单轮精确延迟（带小数，v0.3.3+）：延迟复测按轮次跑时，前端用它当本轮样本算抖动 */
+    latencyF?: number;
     latencies?: number[];
     lossPct?: number;
     jitterMs?: number;

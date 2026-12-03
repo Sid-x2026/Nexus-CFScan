@@ -1,11 +1,11 @@
 // Nexus-CFScan v2 优选池（主界面）
-// 一张表：IP、机房、延迟、速度、抖动、丢包率、综合评级；每 IP 只有裂变、删除两个操作，
-// 机房为空的行多一个「重新识别」（手动调 /probe 重拿机房）。
+// 一张表：IP、机房、延迟、速度、抖动、丢包率、综合评级；每行只有勾选框，裂变、删除走工具栏批量做，
+// 机房为空的行在机房格里多一个「重新识别」（手动调 /probe 重拿机房）。
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Trash2, Split, Plus, Gauge, ChevronDown, ChevronUp, Pencil, X, Zap, Copy, MapPin,
-  Pause, Play, Square,
+  Pause, Play, Square, Eraser,
 } from 'lucide-react';
 import {
   MAIN_POOL_NAME, groupPoolByCountry, filterPool,
@@ -26,11 +26,13 @@ interface PoolTableProps {
   onToggleCheck: (item: PoolItem) => void;
   onToggleCheckAll: (items: PoolItem[], checked: boolean) => void;
   onDeleteItems: (items: PoolItem[]) => void;
+  /** 清除实测数据：勾选 IP 的延迟/抖动/丢包/速度/评级清掉，回到未测状态 */
+  onClearMeasuredData: (items: PoolItem[]) => void;
   onSaveToLibrary: (items: PoolItem[], libName: string) => void;
   onFission: () => void;
   onPreciseRetest: () => void;
   preciseRetesting: boolean;
-  retestProgress: { done: number; total: number } | null;
+  retestProgress: { done: number; total: number; round?: number } | null;
   retestPaused: boolean;
   onRetestPauseToggle: () => void;
   onRetestStop: () => void;
@@ -60,7 +62,7 @@ export function PoolTable(props: PoolTableProps) {
   const {
     items, libraryName, libraryNames, onLibraryChange,
     onCreateLibrary, onRenameLibrary, onDeleteLibrary,
-    checked, onToggleCheck, onToggleCheckAll, onDeleteItems,
+    checked, onToggleCheck, onToggleCheckAll, onDeleteItems, onClearMeasuredData,
     onSaveToLibrary, onFission, onPreciseRetest, preciseRetesting,
     retestProgress, retestPaused, onRetestPauseToggle, onRetestStop,
     onBatchSpeedTest, speedProgress, speedPaused, onSpeedPauseToggle, onSpeedStop,
@@ -122,8 +124,6 @@ export function PoolTable(props: PoolTableProps) {
     () => (countriesInitRef.current ? countries : countryGroups.map((g) => g.country)),
     [countries, countryGroups],
   );
-  const allRegionsChecked = countryGroups.length > 0
-    && displayCountries.length === countryGroups.length;
 
   const filtered = useMemo(() => filterPool(items, {
     countries: displayCountries,
@@ -256,10 +256,18 @@ export function PoolTable(props: PoolTableProps) {
     });
   };
 
-  // 「全部」：没全选时点一下自动勾选所有地区；已全选时再点一下全部取消
+  // 地区「全部」：一键勾选/取消全部地区（SHU 2026-12-03 19:34：美国、日本这些地区 IP 库上面加一个全选；
+  // 平时作用不大——首次默认全勾、新地区自动勾——主要给全取消后一键恢复用）
+  const allRegionNames = countryGroups.map((g) => g.country);
+  const allRegionsChecked = countryGroups.length > 0
+    && displayCountries.length === countryGroups.length
+    && countryGroups.every((g) => displayCountries.includes(g.country));
   const handleSelectAllRegions = () => {
-    const names = countryGroups.map((g) => g.country);
-    setCountries(allRegionsChecked ? [] : names);
+    if (allRegionsChecked) {
+      setCountries([]);
+    } else {
+      setCountries(allRegionNames);
+    }
   };
 
   const handleCreateLib = () => {
@@ -284,6 +292,13 @@ export function PoolTable(props: PoolTableProps) {
     if (!checkedInView.length) { toast('请先勾选本库要删除的 IP', 'info'); return; }
     if (!window.confirm(`确定从「${libraryName}」删除这 ${checkedInView.length} 个 IP 吗？`)) return;
     onDeleteItems(checkedInView);
+  };
+
+  // 清除实测数据：只清勾选 IP 的延迟/抖动/丢包率/速度/评级，IP 本身和机房保留，回到未测状态（可再复测/测速）
+  const handleClearMeasuredData = () => {
+    if (!checkedInView.length) { toast('请先勾选要清除数据的 IP', 'info'); return; }
+    if (!window.confirm(`确定清除这 ${checkedInView.length} 个 IP 的延迟、抖动、丢包率、速度和评级吗？清除后回到未测状态，需要重新复测/测速才能恢复。`)) return;
+    onClearMeasuredData(checkedInView);
   };
 
   // 一键复制勾选 IP：只复制当前筛选后可见的已勾选 IP，每行一个 IP:port
@@ -312,22 +327,24 @@ export function PoolTable(props: PoolTableProps) {
     }
   };
 
-  // 地区 pills（直显，不用下拉）：「全部」一键勾选所有地区 + 各地区 checkbox pill
+  // 地区 pills（直显，不用下拉）：前面一个「全部」一键勾选/取消全部地区，后面各地区 checkbox pill，勾上的才显示
   const regionPills = (
     <div className="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        onClick={handleSelectAllRegions}
-        title={allRegionsChecked ? '点击取消勾选所有地区' : '点击勾选所有地区'}
-        className={`rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap transition-colors ${
-          allRegionsChecked
-            ? 'bg-ios-blue text-white'
-            : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
-        }`}
-      >
-        全部（{items.length}）
-      </button>
       {countryGroups.length === 0 && <span className="text-xs text-gray-400">暂无地区</span>}
+      {countryGroups.length > 0 && (
+        <button
+          type="button"
+          onClick={handleSelectAllRegions}
+          title={allRegionsChecked ? '取消勾选全部地区' : '勾选全部地区'}
+          className={`rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap transition-colors ${
+            allRegionsChecked
+              ? 'bg-ios-blue text-white'
+              : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
+          }`}
+        >
+          全部（{countryGroups.length}）
+        </button>
+      )}
       {countryGroups.map((g) => (
         <label
           key={g.country}
@@ -358,7 +375,7 @@ export function PoolTable(props: PoolTableProps) {
   }
   if (preciseRetesting && retestProgress) {
     activeTasks.push({
-      key: 'retest', label: '延迟复测', progress: retestProgress,
+      key: 'retest', label: retestProgress.round ? `延迟复测（第 ${retestProgress.round}/3 轮）` : '延迟复测', progress: retestProgress,
       paused: retestPaused, onPause: onRetestPauseToggle, onStop: onRetestStop,
     });
   }
@@ -405,14 +422,13 @@ export function PoolTable(props: PoolTableProps) {
             管理库
           </button>
         </div>
-        {/* 直显区（不用下拉）：地区 pills 永远在 tabs 下方第一行（主库/自定库位置一致），
-            自定库的库 pills 在第二行 */}
+        {/* 直显区（不用下拉）：自定库先选库（上面）、再筛地区（下面）；
+            主库没有库 pills，直接就是地区 pills */}
         <div className="mt-3 space-y-2">
           {libraryName === MAIN_POOL_NAME ? (
             regionPills
           ) : (
             <>
-              {regionPills}
               <div className="flex flex-wrap items-center gap-2">
                 {customLibs.length === 0 ? (
                   <span className="text-xs text-gray-400">暂无自定库，去「管理库」新建</span>
@@ -433,6 +449,7 @@ export function PoolTable(props: PoolTableProps) {
                   ))
                 )}
               </div>
+              {regionPills}
             </>
           )}
         </div>
@@ -531,9 +548,9 @@ export function PoolTable(props: PoolTableProps) {
         <div className="ios-segmented">
           {[
             { label: '不限', v: undefined },
-            { label: '40', v: 40 },
-            { label: '60', v: 60 },
-            { label: '80', v: 80 },
+            { label: 'B 75', v: 75 },
+            { label: 'A 85', v: 85 },
+            { label: 'S 95', v: 95 },
           ].map((o) => (
             <button
               key={o.label} type="button"
@@ -575,17 +592,8 @@ export function PoolTable(props: PoolTableProps) {
         </button>
       </div>
 
-      {/* 工具栏 */}
+      {/* 工具栏（全选 checkbox 已移到表头第一列、行内勾选框的正上方；这里只留已选计数） */}
       <div className="px-4 pb-3 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10 pt-3">
-        <label className="flex items-center gap-1.5 text-sm cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={allChecked}
-            onChange={(e) => onToggleCheckAll(filtered, e.target.checked)}
-            className="w-4 h-4 accent-[#007AFF]"
-          />
-          全选
-        </label>
         <span className="text-xs text-gray-400">已选 {checked.size} 个（跨库）</span>
         <div className="flex gap-2 ml-auto flex-wrap">
           <button
@@ -598,16 +606,16 @@ export function PoolTable(props: PoolTableProps) {
           <button
             type="button" className="ios-btn-gray"
             onClick={onPreciseRetest}
-            disabled={preciseRetesting || scanRunning || !agentOnline}
-            title="对池子顶部 20 个（按延迟）跑 3 轮延迟复测，补抖动、丢包率，评级更准"
+            disabled={preciseRetesting || speedPending.size > 0 || scanRunning || !agentOnline}
+            title="分 3 轮跑，每轮把池子顶部 20 个（按延迟）从头测一遍；第一轮出延迟，3 轮跑完算抖动、丢包率，评级更准；测速进行中时不可用（两边不同时跑，防 CF 限流）"
           >
             <Gauge className="w-4 h-4" /> {preciseRetesting ? '复测中…' : '延迟复测'}
           </button>
           <button
             type="button" className="ios-btn-gray"
             onClick={onBatchSpeedTest}
-            disabled={speedPending.size > 0 || scanRunning || !agentOnline}
-            title="对池子顶部 20 个（按延迟）批量测速（下载速度），顺序跑"
+            disabled={speedPending.size > 0 || preciseRetesting || scanRunning || !agentOnline}
+            title="对池子顶部 20 个（按延迟）批量测速（下载速度），顺序跑；复测进行中时不可用（两边不同时跑，防 CF 限流）"
           >
             <Zap className="w-4 h-4" /> {speedPending.size > 0 ? '测速中…' : '测速'}
           </button>
@@ -629,6 +637,14 @@ export function PoolTable(props: PoolTableProps) {
           </button>
           <button type="button" className="ios-btn-danger" onClick={handleDeleteSelected} disabled={checked.size === 0}>
             <Trash2 className="w-4 h-4" /> 删除
+          </button>
+          <button
+            type="button" className="ios-btn-gray"
+            onClick={handleClearMeasuredData}
+            disabled={checkedInView.length === 0}
+            title="清除勾选 IP 的延迟、抖动、丢包率、速度和评级，回到未测状态；IP 本身和机房保留"
+          >
+            <Eraser className="w-4 h-4" /> 清除数据
           </button>
           {customLibs.length > 0 && (
             <>
@@ -717,14 +733,34 @@ export function PoolTable(props: PoolTableProps) {
             {items.length === 0
               ? '池子还是空的。去上面「发现新 IP」扫一段，合格的会自动进来。'
               : displayCountries.length === 0
-                ? '未勾选任何地区，点上面的「全部」重新勾选。'
+                ? '未勾选任何地区，勾选上面的地区查看。'
                 : '没有符合筛选条件的 IP。'}
           </div>
         ) : (
-          <table className="w-full text-sm min-w-[720px]">
+          // 固定列宽的紧凑表格（SHU 2026-12-03 19:39：删操作栏后调间距）：各列定宽、间距均匀，不再随卡片宽度拉伸；操作栏已删，单行「重新识别」挪到机房格里
+          <table className="text-sm min-w-[720px] table-fixed">
+            <colgroup>
+              <col className="w-[44px]" />
+              <col className="w-[210px]" />
+              <col className="w-[110px]" />
+              <col className="w-[78px]" />
+              <col className="w-[100px]" />
+              <col className="w-[78px]" />
+              <col className="w-[78px]" />
+              <col className="w-[78px]" />
+            </colgroup>
             <thead className="sticky top-0 z-10 bg-white dark:bg-[#1C1C1E]">
               <tr className="text-left text-xs text-gray-400 border-b border-black/5 dark:border-white/10">
-                <th className="pl-4 py-1.5 w-10"></th>
+                <th className="pl-4 py-1.5">
+                  {/* 全选：表头第一列，行内勾选框正上方；勾的是当前筛选后的全部 IP（SHU 2026-12-03 19:38） */}
+                  <input
+                    type="checkbox"
+                    checked={allChecked}
+                    onChange={(e) => onToggleCheckAll(filtered, e.target.checked)}
+                    className="w-4 h-4 accent-[#007AFF]"
+                    title="全选当前筛选后的 IP"
+                  />
+                </th>
                 <th className="py-1.5 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('ip')} title="点击按 IP 排序">
                   IP{sortKey === 'ip' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
@@ -743,10 +779,9 @@ export function PoolTable(props: PoolTableProps) {
                 <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('loss')} title="点击按丢包率排序">
                   丢包率{sortKey === 'loss' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('rating')} title="点击按评级排序">
+                <th className="py-1.5 pr-4 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('rating')} title="点击按评级排序">
                   评级{sortKey === 'rating' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 pr-4 text-right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -774,6 +809,17 @@ export function PoolTable(props: PoolTableProps) {
                     <td className="py-1.5">
                       <span className="font-medium">{it.colo || '—'}</span>
                       <span className="block text-xs leading-tight text-gray-400">{it.country}</span>
+                      {/* 机房未知时单行「重新识别」放这里（操作栏已删） */}
+                      {!it.colo && (
+                        <button
+                          type="button" className="ios-btn-text !px-0 text-xs"
+                          onClick={() => onReidentifyColo([it])}
+                          disabled={reidentifying || scanRunning || !agentOnline}
+                          title="重新探一次该 IP 的机房"
+                        >
+                          重新识别
+                        </button>
+                      )}
                     </td>
                     <td className="py-1.5 text-right">{fmtMs(it.latencyMs)}<span className="text-gray-400 text-xs"> ms</span></td>
                     <td className="py-1.5 text-right">
@@ -785,39 +831,14 @@ export function PoolTable(props: PoolTableProps) {
                     </td>
                     <td className="py-1.5 text-right">{fmt(it.jitterMs, ' ms')}</td>
                     <td className="py-1.5 text-right">{fmt(it.lossPct, '%')}</td>
-                    <td className="py-1.5 text-right">
-                      <span className={`ios-pill ${ratingColor(it.rating)}`} title={ratingGradeLabel(it.rating)}>
-                        {it.rating}
-                      </span>
-                    </td>
-                    <td className="py-1.5 pr-4 text-right whitespace-nowrap">
-                      {!it.colo && (
-                        <button
-                          type="button" className="ios-btn-text"
-                          onClick={() => onReidentifyColo([it])}
-                          disabled={reidentifying || scanRunning || !agentOnline}
-                          title="重新探一次该 IP 的机房"
-                        >
-                          重新识别
-                        </button>
+                    <td className="py-1.5 pr-4 text-right">
+                      {it.rating === 0 ? (
+                        <span className="text-gray-400" title="未测任何数据（已清除或未测），复测/测速后恢复">—</span>
+                      ) : (
+                        <span className={`ios-pill ${ratingColor(it.rating)}`} title={ratingGradeLabel(it.rating)}>
+                          {it.rating}
+                        </span>
                       )}
-                      <button
-                        type="button" className="ios-btn-text"
-                        onClick={() => { if (!isChecked) onToggleCheck(it); onFission(); }}
-                        title="勾选该 IP 并打开裂变"
-                      >
-                        裂变
-                      </button>
-                      <button
-                        type="button" className="ios-btn-text text-ios-red"
-                        onClick={() => {
-                          if (window.confirm(`确定从「${libraryName}」删除 ${it.ip}:${it.port} 吗？`)) {
-                            onDeleteItems([it]);
-                          }
-                        }}
-                      >
-                        删除
-                      </button>
                     </td>
                   </tr>
                 );

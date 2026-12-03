@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -37,7 +38,7 @@ import (
 )
 
 const (
-	version     = "0.3.1" // 0.3.1：/progress 增加 failed 失败清单（握手失败 probe-failed / 没走到探针 not-passed），前端黑名单的「未知」按失败原因拆成三组；其余逻辑（阈值、限流判定、池子、attempted）不动
+	version     = "0.3.3" // 0.3.3：/latency 增加 latencyF（带小数的最好延迟，供前端延迟复测按轮次跑时算抖动用）；0.3.2 的亚毫秒抖动保留；其余逻辑不动
 	serviceName = "nexus-cfscan-agent"
 	basePort    = 13335
 	maxPortTry  = 10
@@ -309,15 +310,18 @@ func isDomain(host string) bool {
 }
 
 // one TCPing round: plain TCP dial, returns ms or -1 on failure.
-func tcpingRound(ip string, port int, timeout time.Duration) (int, error) {
+// tcpingRound：一次 TCP 拨号，返回原始耗时（不取整）。
+// 延迟复测的抖动要亚毫秒精度：拨号 45.1/45.4/45.2ms 取整后全是 45，抖动恒为 0，
+// 所以这里返回 time.Duration，由调用方按需取整（扫描判定）或取小数（抖动）。
+func tcpingRound(ip string, port int, timeout time.Duration) (time.Duration, error) {
 	addr := net.JoinHostPort(ip, strconv.Itoa(port))
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", addr, timeout)
 	if err != nil {
-		return -1, err
+		return 0, err
 	}
 	_ = conn.Close()
-	return ms(time.Since(start)), nil
+	return time.Since(start), nil
 }
 
 // one HTTPing round: measures TTFB. Returns (ttfbMs, tcpMs, tlsMs, err).
@@ -520,21 +524,28 @@ func probeConnectivity(parentCtx context.Context, ip string, port int, timeout t
 // measureRounds runs `rounds` tcping/httping rounds for one target and
 // returns the successful latencies, failure count, and best TCP/TLS ms.
 // It does no qualification — callers decide what counts as a pass.
-func measureRounds(ctx context.Context, t Target, mode string, rounds int, timeout time.Duration) (latencies []int, failures int, tcpBest, tlsBest int) {
+// measureRounds：每轮测一次。latencies 是取整毫秒（扫描判定/展示用）；
+// latenciesF 是带小数的毫秒（抖动计算用——取整会把 45.1/45.4/45.2 都算成 45，抖动恒为 0）。
+func measureRounds(ctx context.Context, t Target, mode string, rounds int, timeout time.Duration) (latencies []int, latenciesF []float64, failures int, tcpBest, tlsBest int) {
 	tcpBest = -1
 	tlsBest = -1
 	for i := 0; i < rounds; i++ {
 		select {
 		case <-ctx.Done():
-			return latencies, failures, tcpBest, tlsBest
+			return latencies, latenciesF, failures, tcpBest, tlsBest
 		default:
 		}
 		var lat, tcp, tlsv int
+		var latF float64
 		var err error
 		if mode == "httping" {
 			lat, tcp, tlsv, err = httpingRound(t.IP, t.Port, t.Host, timeout)
+			latF = float64(lat)
 		} else {
-			lat, err = tcpingRound(t.IP, t.Port, timeout)
+			var d time.Duration
+			d, err = tcpingRound(t.IP, t.Port, timeout)
+			lat = ms(d)
+			latF = float64(d) / float64(time.Millisecond)
 			tcp, tlsv = lat, -1
 		}
 		if err != nil || lat < 0 {
@@ -542,6 +553,7 @@ func measureRounds(ctx context.Context, t Target, mode string, rounds int, timeo
 			continue
 		}
 		latencies = append(latencies, lat)
+		latenciesF = append(latenciesF, latF)
 		if tcp >= 0 && (tcpBest < 0 || tcp < tcpBest) {
 			tcpBest = tcp
 		}
@@ -549,7 +561,7 @@ func measureRounds(ctx context.Context, t Target, mode string, rounds int, timeo
 			tlsBest = tlsv
 		}
 	}
-	return latencies, failures, tcpBest, tlsBest
+	return latencies, latenciesF, failures, tcpBest, tlsBest
 }
 
 // measureTarget runs `rounds` measurements for one target and returns a
@@ -560,7 +572,7 @@ func measureTarget(ctx context.Context, task *scanTask, t Target, p ScanPayload)
 	if rounds < 1 {
 		rounds = 1
 	}
-	latencies, failures, tcpBest, tlsBest := measureRounds(ctx, t, p.ScanMode, rounds, timeout)
+	latencies, _, failures, tcpBest, tlsBest := measureRounds(ctx, t, p.ScanMode, rounds, timeout)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -887,10 +899,14 @@ type latencyResp struct {
 	OK        bool    `json:"ok"`
 	Latency   int     `json:"latency,omitempty"`
 	Latencies []int   `json:"latencies,omitempty"`
+	// 单轮精确延迟（带小数）：前端延迟复测现在按轮次跑（每轮每个 IP 只拨一次，
+	// 3 轮样本由前端攒起来算抖动）；整毫秒取整会把 45.1/45.4/45.2 都算成 45，
+	// 所以这里多给一个带小数的最好延迟，前端优先用它当本轮样本。
+	LatencyF  float64 `json:"latencyF,omitempty"`
 	// 丢包/抖动去掉 omitempty：0% / 0ms 是有效值，必须发出来；
 	// 否则前端收不到字段，会用空值把原来存的丢包/抖动盖掉、显示成 -。
 	LossPct   float64 `json:"lossPct"`
-	JitterMs  int     `json:"jitterMs"`
+	JitterMs  float64 `json:"jitterMs"`
 	Error     string  `json:"error,omitempty"`
 }
 
@@ -932,27 +948,46 @@ func handleLatency(w http.ResponseWriter, r *http.Request) {
 		mode = "tcping"
 	}
 	t := Target{Host: req.Host, IP: req.IP, Port: req.Port}
-	latencies, failures, _, _ := measureRounds(r.Context(), t, mode, rounds, timeout)
+	latencies, latenciesF, failures, _, _ := measureRounds(r.Context(), t, mode, rounds, timeout)
 	if len(latencies) == 0 {
 		writeJSON(w, http.StatusOK, latencyResp{OK: false, Error: "测延迟失败：全部轮次不通"})
 		return
 	}
 	best := latencies[0]
-	worst := latencies[0]
 	for _, v := range latencies[1:] {
 		if v < best {
 			best = v
 		}
-		if v > worst {
-			worst = v
-		}
 	}
 	lossPct := float64(failures) / float64(rounds) * 100
-	jitter := 0
-	if len(latencies) >= 2 {
-		jitter = worst - best
+	// 带小数的最好延迟（单轮样本，前端延迟复测按轮次跑时用它当本轮样本）
+	bestF := 0.0
+	if len(latenciesF) > 0 {
+		bestF = latenciesF[0]
+		for _, v := range latenciesF[1:] {
+			if v < bestF {
+				bestF = v
+			}
+		}
+		bestF = math.Round(bestF*10) / 10
 	}
-	writeJSON(w, http.StatusOK, latencyResp{OK: true, Latency: best, Latencies: latencies, LossPct: lossPct, JitterMs: jitter})
+	// 抖动用带小数的毫秒算（最大-最小），保留 1 位小数；
+	// 整毫秒取整会把 45.1/45.4/45.2 都算成 45，抖动恒为 0，看着像没测出数据。
+	jitter := 0.0
+	if len(latenciesF) >= 2 {
+		worstF := latenciesF[0]
+		minF := latenciesF[0]
+		for _, v := range latenciesF[1:] {
+			if v < minF {
+				minF = v
+			}
+			if v > worstF {
+				worstF = v
+			}
+		}
+		jitter = math.Round((worstF-minF)*10) / 10
+	}
+	writeJSON(w, http.StatusOK, latencyResp{OK: true, Latency: best, Latencies: latencies, LatencyF: bestF, LossPct: lossPct, JitterMs: jitter})
 }
 
 // handleSpeed: POST /speed — single IP/port download speed test.
