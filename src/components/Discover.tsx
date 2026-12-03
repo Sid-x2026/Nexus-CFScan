@@ -8,7 +8,7 @@ import {
   X, AlertTriangle,
 } from 'lucide-react';
 import {
-  CF_CIDR_LIST, CM_CIDR_URL, COLO_ORDER, ASIAN_COLOS, CF_PORTS,
+  CF_CIDR_LIST, CM_CIDR_URL, COLO_ORDER, CF_PORTS,
   parseCidrList, cidrSize, totalIps, planIpGeneration, formatIpCount,
   parseDirectEntries, isDomainName, resolveDomainToIp, randomCfPort,
   type CidrSegment, type ScanResult, type SourceKind, SOURCE_LABELS,
@@ -104,7 +104,7 @@ export function Discover(props: DiscoverProps) {
   const [countCustom, setCountCustom] = useState('');
   const [threads, setThreads] = useState(settings.defaultThreads);
   const [portMode, setPortMode] = useState<'random' | number>('random');
-  const [colos, setColos] = useState<string[]>([...ASIAN_COLOS]);
+  const [colos, setColos] = useState<string[]>(Object.values(COLO_ORDER).flat());
   const [expandedRegion, setExpandedRegion] = useState<RegionId | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
 
@@ -952,7 +952,7 @@ export function Discover(props: DiscoverProps) {
             <div className="flex items-center gap-2 flex-1 min-w-[220px]">
               <span className="text-sm shrink-0">批间隔</span>
               <div className="ios-segmented">
-                {[30, 60, 120].map((s) => (
+                {[20, 30, 50].map((s) => (
                   <button
                     key={s} type="button"
                     aria-pressed={settings.batchIntervalSec === s}
@@ -990,9 +990,6 @@ export function Discover(props: DiscoverProps) {
           {/* 机房与延迟上限（按地区，合在一起） */}
           <div className="px-4 pt-3 pb-1 flex items-center justify-between">
             <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">机房与延迟上限（按地区）</h3>
-            <button type="button" className="ios-btn-text" onClick={() => setColos([...ASIAN_COLOS])}>
-              恢复默认（亚洲 5 机房）
-            </button>
           </div>
           <p className="px-4 pb-2 text-xs text-gray-400">扫时按 IP 实测机房取对应地区的延迟上限；点地区名展开选机房。</p>
           {REGION_ROWS.map((r) => {

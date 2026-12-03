@@ -16,7 +16,7 @@ export interface V2Settings {
   probeHost: string;
   /** 各地区延迟上限（ms） */
   thresholds: RegionThresholds;
-  /** 批间隔（秒）：30 / 60 / 120 */
+  /** 批间隔（秒）：20 / 30 / 50 */
   batchIntervalSec: number;
   /** 默认扫描数量 */
   defaultCount: number;
@@ -31,7 +31,7 @@ export const DEFAULT_SETTINGS: V2Settings = {
     us: REGION_META.us.defaultLatency,
     eu: REGION_META.eu.defaultLatency,
   },
-  batchIntervalSec: 60,
+  batchIntervalSec: 30,
   defaultCount: 500,
   defaultThreads: 32,
 };
@@ -52,7 +52,8 @@ export function loadSettings(): V2Settings {
   return {
     probeHost,
     thresholds: { ...DEFAULT_SETTINGS.thresholds, ...(saved.thresholds || {}) },
-    batchIntervalSec: saved.batchIntervalSec ?? DEFAULT_SETTINGS.batchIntervalSec,
+    // 旧档 60/120 不在新档位里时落回默认 30，避免分段按钮一个都不亮。
+    batchIntervalSec: [20, 30, 50].includes(saved.batchIntervalSec ?? 0) ? (saved.batchIntervalSec as number) : DEFAULT_SETTINGS.batchIntervalSec,
     defaultCount: saved.defaultCount ?? DEFAULT_SETTINGS.defaultCount,
     defaultThreads: saved.defaultThreads ?? DEFAULT_SETTINGS.defaultThreads,
   };
