@@ -55,7 +55,7 @@ interface PoolTableProps {
   toast: ToastFn;
 }
 
-type TableSortKey = 'ip' | 'colo' | 'latency' | 'rating' | 'speed' | 'jitter' | 'loss' | 'addedAt';
+type TableSortKey = 'ip' | 'colo' | 'latency' | 'rating' | 'speed' | 'jitter' | 'loss';
 type SortDir = 'asc' | 'desc';
 
 export function PoolTable(props: PoolTableProps) {
@@ -73,9 +73,6 @@ export function PoolTable(props: PoolTableProps) {
   } = props;
 
   const [countries, setCountries] = useState<string[]>([]);
-  const [maxLatency, setMaxLatency] = useState('');
-  const [minRating, setMinRating] = useState<number | undefined>(undefined);
-  const [minSpeed, setMinSpeed] = useState<number | undefined>(undefined);
   const [sortKey, setSortKey] = useState<TableSortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir | null>(null);
 
@@ -125,12 +122,11 @@ export function PoolTable(props: PoolTableProps) {
     [countries, countryGroups],
   );
 
+  // 筛选只剩地区（SHU 2026-12-03：延迟/评级/速度筛选行删掉，表头排序够用）；
+  // 默认顺序就是插入顺序（新进池的在前），所以「最新」也不用留了。
   const filtered = useMemo(() => filterPool(items, {
     countries: displayCountries,
-    maxLatency: maxLatency ? parseInt(maxLatency, 10) : undefined,
-    minRating,
-    minSpeedMbps: minSpeed,
-  }), [items, displayCountries, maxLatency, minRating, minSpeed]);
+  }), [items, displayCountries]);
 
   // 表头排序：只对筛选后的 filtered 做一份拷贝再排，不改动 filtered 本身。
   // 缺失值（没测过速、抖动/丢包率为空）无论升序降序都排最后面。
@@ -153,11 +149,6 @@ export function PoolTable(props: PoolTableProps) {
       }
       return 0;
     };
-    const toAddedTime = (s: string | undefined): number | undefined => {
-      if (!s) return undefined;
-      const t = Date.parse(s);
-      return Number.isNaN(t) ? undefined : t;
-    };
     arr.sort((a, b) => {
       switch (sortKey) {
         case 'ip': {
@@ -176,15 +167,6 @@ export function PoolTable(props: PoolTableProps) {
           return cmpMissingLast(a.jitterMs, b.jitterMs);
         case 'loss':
           return cmpMissingLast(a.lossPct, b.lossPct);
-        case 'addedAt': {
-          // 缺 addedAt 的旧数据当成最老，升序降序都排最后
-          const ta = toAddedTime(a.addedAt);
-          const tb = toAddedTime(b.addedAt);
-          if (ta === undefined && tb === undefined) return 0;
-          if (ta === undefined) return 1;
-          if (tb === undefined) return -1;
-          return (ta - tb) * dir;
-        }
         default:
           return 0;
       }
@@ -219,18 +201,6 @@ export function PoolTable(props: PoolTableProps) {
     } else {
       setSortKey(null);
       setSortDir(null);
-    }
-  };
-
-  // 「最新」排序：第一次点按进池时间倒序（最新在前），再点取消（回到插入顺序，
-  // 插入顺序本身就是最新的在前，所以效果一致）。和列头排序共用同一组状态，互斥。
-  const handleLatestClick = () => {
-    if (sortKey === 'addedAt') {
-      setSortKey(null);
-      setSortDir(null);
-    } else {
-      setSortKey('addedAt');
-      setSortDir('desc');
     }
   };
 
@@ -532,77 +502,10 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
-      {/* 筛选行：延迟 + 评级 + 速度 + 最新（地区筛挪到上面 tabs 下方直显） */}
-      <div className="px-4 pb-3 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10 pt-3">
-        <label className="text-xs text-gray-500 flex items-center gap-1">
-          延迟 ≤
-          <input
-            type="number" min={1} value={maxLatency}
-            onChange={(e) => setMaxLatency(e.target.value)}
-            placeholder="不限"
-            className="ios-input-sm w-20 text-center"
-          />
-          ms
-        </label>
-        <span className="text-xs text-gray-500">评级 ≥</span>
-        <div className="ios-segmented">
-          {[
-            { label: '不限', v: undefined },
-            { label: 'B 75', v: 75 },
-            { label: 'A 85', v: 85 },
-            { label: 'S 95', v: 95 },
-          ].map((o) => (
-            <button
-              key={o.label} type="button"
-              aria-pressed={minRating === o.v}
-              onClick={() => setMinRating(o.v)}
-            >
-              {o.label}
-            </button>
-          ))}
-        </div>
-        <span className="text-xs text-gray-500">速度 ≥</span>
-        <div className="ios-segmented">
-          {[
-            { label: '不限', v: undefined },
-            { label: '1', v: 1 },
-            { label: '5', v: 5 },
-            { label: '10', v: 10 },
-            { label: '20', v: 20 },
-          ].map((o) => (
-            <button
-              key={o.label} type="button"
-              aria-pressed={minSpeed === o.v}
-              onClick={() => setMinSpeed(o.v)}
-            >
-              {o.label}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={handleLatestClick}
-          aria-pressed={sortKey === 'addedAt'}
-          title="按进池时间倒序，最新进池的在最上面；再点取消"
-          className={`rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap ${
-            sortKey === 'addedAt' ? 'bg-ios-blue text-white' : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
-          }`}
-        >
-          最新{sortKey === 'addedAt' ? ' ↓' : ''}
-        </button>
-      </div>
-
-      {/* 工具栏（全选 checkbox 已移到表头第一列、行内勾选框的正上方；这里只留已选计数） */}
-      <div className="px-4 pb-3 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10 pt-3">
+      {/* 工具栏上行（SHU 2026-12-03：按流程先后排——先测数据：延迟复测、测速；再补机房：重新识别未知；最后处理勾选：复制、删除、清除数据；裂变、保存到自定库挪到下行；全选 checkbox 在表头，这里只留已选计数） */}
+      <div className="px-4 pb-2 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10 pt-3">
         <span className="text-xs text-gray-400">已选 {checked.size} 个（跨库）</span>
         <div className="flex gap-2 ml-auto flex-wrap">
-          <button
-            type="button" className="ios-btn-primary !py-1.5 !px-3.5"
-            onClick={onFission}
-            disabled={checked.size === 0}
-          >
-            <Split className="w-4 h-4" /> 裂变
-          </button>
           <button
             type="button" className="ios-btn-gray"
             onClick={onPreciseRetest}
@@ -646,25 +549,35 @@ export function PoolTable(props: PoolTableProps) {
           >
             <Eraser className="w-4 h-4" /> 清除数据
           </button>
-          {customLibs.length > 0 && (
-            <>
-              <span className="hidden sm:block w-px h-6 bg-black/10 dark:bg-white/10" />
-              <select
-                value={saveTargetLib}
-                onChange={(e) => setSaveTargetLib(e.target.value)}
-                className="ios-input-sm"
-              >
-                <option value="">选择自定库</option>
-                {customLibs.map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </select>
-              <button type="button" className="ios-btn-gray" onClick={handleSaveToLib}>
-                保存已选
-              </button>
-            </>
-          )}
         </div>
+      </div>
+
+      {/* 工具栏下行：出结果的操作（裂变、保存到自定库）——SHU 2026-12-03：上面按钮太多，挪下来 */}
+      <div className="px-4 pt-2 pb-3 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10">
+        <button
+          type="button" className="ios-btn-primary !py-1.5 !px-3.5"
+          onClick={onFission}
+          disabled={checked.size === 0}
+        >
+          <Split className="w-4 h-4" /> 裂变
+        </button>
+        {customLibs.length > 0 && (
+          <>
+            <select
+              value={saveTargetLib}
+              onChange={(e) => setSaveTargetLib(e.target.value)}
+              className="ios-input-sm"
+            >
+              <option value="">选择自定库</option>
+              {customLibs.map((n) => (
+                <option key={n} value={n}>{n}</option>
+              ))}
+            </select>
+            <button type="button" className="ios-btn-gray" onClick={handleSaveToLib}>
+              保存已选
+            </button>
+          </>
+        )}
       </div>
 
       {/* 任务进度条：重新识别 / 延迟复测 / 测速进行中时显示，和扫描进度条一样，带暂停/停止 */}
