@@ -162,6 +162,9 @@ export function PoolTable(props: PoolTableProps) {
   const [minSpeed, setMinSpeed] = useState<number | undefined>(undefined);
   const [maxLoss, setMaxLoss] = useState<number | undefined>(undefined);
   const [minRating, setMinRating] = useState<number | undefined>(undefined);
+  // 按序号范围勾选（SHU 2026-12-03：序号是当前视图内的行号，从 1 开始）
+  const [rangeFrom, setRangeFrom] = useState<number | undefined>(undefined);
+  const [rangeTo, setRangeTo] = useState<number | undefined>(undefined);
   const filtered = useMemo(() => filterPool(items, {
     countries: displayCountries,
     maxLatency,
@@ -339,6 +342,18 @@ export function PoolTable(props: PoolTableProps) {
       }
       document.body.removeChild(ta);
     }
+  };
+
+  // 按序号范围勾选（SHU 2026-12-03：从第几行到第几行，一键勾选；累加进已选，不清掉之前勾的——跟单个勾选一个规矩，跨库裂变靠累加攒；onToggleCheckAll(true) 是换成给定的这批，传并集就等于累加）
+  const handleRangeSelect = () => {
+    if (rangeFrom === undefined || rangeTo === undefined || sortedItems.length === 0) return;
+    const lo = Math.max(1, Math.min(rangeFrom, rangeTo));
+    const hi = Math.min(sortedItems.length, Math.max(rangeFrom, rangeTo));
+    if (lo > hi) return;
+    const next = new Map(checked);
+    for (const it of sortedItems.slice(lo - 1, hi)) next.set(poolKey(it.ip, it.port), it);
+    onToggleCheckAll([...next.values()], true);
+    toast(`已勾选序号 ${lo}–${hi} 的 ${hi - lo + 1} 个 IP`, 'success');
   };
 
   // 地区 pills（直显，不用下拉）：前面一个「全部」一键勾选/取消全部地区，后面各地区 checkbox pill，勾上的才显示
@@ -546,7 +561,7 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
-      {/* 工具栏（SHU 2026-12-03：左侧靠边放删除、清除数据、复制；右侧放延迟测试、速度测试、机房定位；已选计数、裂变、保存到自定库挪到池子右下角） */}
+      {/* 工具栏（SHU 2026-12-03：左侧靠边放删除、清除数据、复制；右侧放延迟测试、速度测试、机房定位；已选计数、裂变、保存到自定库挪到池子右下角；已选计数同时在工具栏中间显示一份，勾选时不用翻到底部看） */}
       <div className="px-4 pb-2 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10 pt-3">
         <div className="flex gap-2 flex-wrap">
           <button type="button" className="ios-btn-danger" onClick={handleDeleteSelected} disabled={checked.size === 0}>
@@ -569,6 +584,7 @@ export function PoolTable(props: PoolTableProps) {
             <Copy className="w-4 h-4" /> 复制
           </button>
         </div>
+        <span className="flex-1 text-center text-sm text-gray-500">已选 {checked.size} 个（跨库）</span>
         <div className="flex gap-2 ml-auto flex-wrap">
           <button
             type="button" className="ios-btn-gray"
@@ -704,8 +720,30 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
-      {/* 表格上方筛选行（SHU 2026-12-03：延迟、速度、丢包率填数字，评级点 S/A/B/C；颜色与表内评级徽章一致；筛选同时影响表头全选的范围） */}
-      <div className="px-4 py-2.5 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-black/5 dark:border-white/10 text-xs">
+      {/* 表格上方筛选行（SHU 2026-12-03：延迟、速度、丢包率填数字，评级点 S/A/B/C；颜色与表内评级徽章一致；筛选同时影响表头全选的范围；左侧是按序号范围勾选，序号是当前视图内的行号） */}
+      <div className="px-4 py-2.5 flex flex-wrap items-center justify-end gap-x-4 gap-y-2 border-t border-black/5 dark:border-white/10 text-xs">
+        <span className="mr-auto flex items-center gap-1.5 text-gray-500">
+          序号 从
+          <input
+            type="number" min={1} value={rangeFrom ?? ''}
+            onChange={(e) => { const v = parseInt(e.target.value, 10); setRangeFrom(Number.isFinite(v) && v > 0 ? v : undefined); }}
+            className="ios-input-sm w-20"
+          />
+          到
+          <input
+            type="number" min={1} value={rangeTo ?? ''}
+            onChange={(e) => { const v = parseInt(e.target.value, 10); setRangeTo(Number.isFinite(v) && v > 0 ? v : undefined); }}
+            className="ios-input-sm w-20"
+          />
+          <button
+            type="button" className="ios-btn-gray"
+            onClick={handleRangeSelect}
+            disabled={rangeFrom === undefined || rangeTo === undefined}
+            title="勾选当前视图里这个序号范围的 IP；累加进已选，不清掉之前勾的"
+          >
+            勾选
+          </button>
+        </span>
         <label className="flex items-center gap-1.5 text-gray-500">
           延迟 ≤
           <input
@@ -761,9 +799,10 @@ export function PoolTable(props: PoolTableProps) {
                 : '没有符合筛选条件的 IP。'}
           </div>
         ) : (
-          // 表格撑满卡片宽度 + 参考对方扫描结果表美化（SHU 2026-12-03）：IP 列固定两个 IP 宽（240px），其余列平分剩余宽度（勾选框 44px 除外）；小屏仍有 720px 底线，可横向滚动；行高加大、隔行浅底、IP 蓝、延迟绿、表头浅灰底；机房/国家分两列；端口单独一列（可排序）
+          // 表格撑满卡片宽度 + 参考对方扫描结果表美化（SHU 2026-12-03）：最左一列序号（44px，当前视图内的行号）；IP 列固定两个 IP 宽（240px），其余列平分剩余宽度（序号、勾选框各 44px 除外）；小屏仍有 720px 底线，可横向滚动；行高加大、隔行浅底、IP 蓝、延迟绿、表头浅灰底；机房/国家分两列；端口单独一列（可排序）
           <table className="text-sm min-w-[720px] w-full table-fixed">
             <colgroup>
+              <col className="w-[44px]" />
               <col className="w-[44px]" />
               <col className="w-[240px]" />
               <col />
@@ -776,8 +815,9 @@ export function PoolTable(props: PoolTableProps) {
               <col />
             </colgroup>
             <thead className="sticky top-0 z-10 bg-[#F5F7FA] dark:bg-[#2C2C2E]">
-              <tr className="text-left text-xs text-gray-400 border-b border-black/5 dark:border-white/10">
-                <th className="pl-4 py-2">
+              <tr className="text-left text-sm text-gray-400 border-b border-black/5 dark:border-white/10">
+                <th className="pl-4 py-2 text-center">序号</th>
+                <th className="py-2">
                   {/* 全选：表头第一列，行内勾选框正上方；勾的是当前筛选后的全部 IP（SHU 2026-12-03 19:38） */}
                   <input
                     type="checkbox"
@@ -821,7 +861,8 @@ export function PoolTable(props: PoolTableProps) {
                 const pending = speedPending.has(key);
                 return (
                   <tr key={key} className={`border-b border-black/5 dark:border-white/5 hover:bg-black/[0.02] dark:hover:bg-white/[0.03] ${idx % 2 === 1 ? 'bg-[#F5F7FA] dark:bg-white/[0.02]' : ''}`}>
-                    <td className="pl-4 py-2.5">
+                    <td className="pl-4 py-2.5 text-center text-gray-400">{idx + 1}</td>
+                    <td className="py-2.5">
                       <input
                         type="checkbox"
                         checked={isChecked}
@@ -837,10 +878,10 @@ export function PoolTable(props: PoolTableProps) {
                       <span className="font-medium">{it.colo || '—'}</span>
                     </td>
                     <td className="py-2.5">{it.country}</td>
-                    <td className="py-2.5 text-right">{it.latencyMs === undefined ? <span className="text-gray-400">—</span> : <><span className="text-[#1f9d43]">{fmtMs(it.latencyMs)}</span><span className="text-gray-400 text-xs"> ms</span></>}</td>
+                    <td className="py-2.5 text-right">{it.latencyMs === undefined ? <span className="text-gray-400">—</span> : <span className="text-[#1f9d43]">{fmtMs(it.latencyMs)}ms</span>}</td>
                     <td className="py-2.5 text-right">
                       {it.speedMbps !== undefined
-                        ? <>{it.speedMbps.toFixed(1)}<span className="text-gray-400 text-xs"> MB/s</span></>
+                        ? <>{it.speedMbps.toFixed(1)}<span className="text-gray-400"> MB/s</span></>
                         : pending
                           ? <span className="text-ios-blue text-xs inline-flex items-center gap-1"><Zap className="w-3 h-3" />测试中…</span>
                           : '—'}
