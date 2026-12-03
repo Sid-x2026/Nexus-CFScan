@@ -81,6 +81,17 @@ export function removeBlacklistGroup(map: BlacklistMap, key: string): BlacklistM
   return next;
 }
 
+/** 一次删除多个分组（下拉框里勾选的几组一起清），返回新 map。 */
+export function removeBlacklistGroups(map: BlacklistMap, keys: string[]): BlacklistMap {
+  const keySet = new Set(keys);
+  const next: BlacklistMap = {};
+  for (const [ip, entry] of Object.entries(map)) {
+    const k = entry.colo || entry.country || '未知';
+    if (!keySet.has(k)) next[ip] = entry;
+  }
+  return next;
+}
+
 /** 黑名单里的 IP 总数 */
 export function blacklistCount(map: BlacklistMap): number {
   return Object.keys(map).length;

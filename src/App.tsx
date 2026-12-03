@@ -453,35 +453,6 @@ export default function App() {
     }
   };
 
-  // ---- 转移到自定库（移动：目标库里相同 IP:端口覆盖，源库里删除） ----
-  const handleTransferToLibrary = async (items: PoolItem[], libName: string) => {
-    try {
-      const existing = await loadLibrary(libName);
-      const merged = mergePool(existing, items);
-      await saveLibrary(libName, merged);
-      if (libName === currentLibrary) setCustomItems(merged);
-      // 从源库删除这些 IP
-      const keys = new Set(items.map((it) => poolKey(it.ip, it.port)));
-      if (currentLibrary === MAIN_POOL_NAME) {
-        const next = mainPool.filter((it) => !keys.has(poolKey(it.ip, it.port)));
-        setMainPool(next);
-        await saveLibrary(MAIN_POOL_NAME, next).catch(() => showToast('保存失败', 'error'));
-      } else {
-        const next = customItems.filter((it) => !keys.has(poolKey(it.ip, it.port)));
-        setCustomItems(next);
-        await saveLibrary(currentLibrary, next).catch(() => showToast('保存失败', 'error'));
-      }
-      setChecked((prev) => {
-        const next = new Map(prev);
-        for (const k of keys) next.delete(k);
-        return next;
-      });
-      showToast(`已转移 ${items.length} 个 IP 到「${libName}」`, 'success');
-    } catch {
-      showToast('转移失败', 'error');
-    }
-  };
-
   // ---- 库管理 ----
   const handleCreateLibrary = async (name: string) => {
     try {
@@ -589,7 +560,6 @@ export default function App() {
             onToggleCheckAll={handleToggleCheckAll}
             onDeleteItems={handleDeleteItems}
             onSaveToLibrary={handleSaveToLibrary}
-            onTransferToLibrary={handleTransferToLibrary}
             onFission={() => setFissionOpen(true)}
             onPreciseRetest={handlePreciseRetest}
             preciseRetesting={preciseRetesting}

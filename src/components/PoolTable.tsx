@@ -26,7 +26,6 @@ interface PoolTableProps {
   onToggleCheckAll: (items: PoolItem[], checked: boolean) => void;
   onDeleteItems: (items: PoolItem[]) => void;
   onSaveToLibrary: (items: PoolItem[], libName: string) => void;
-  onTransferToLibrary: (items: PoolItem[], libName: string) => void;
   onFission: () => void;
   onPreciseRetest: () => void;
   preciseRetesting: boolean;
@@ -48,35 +47,34 @@ export function PoolTable(props: PoolTableProps) {
     items, libraryName, libraryNames, onLibraryChange,
     onCreateLibrary, onRenameLibrary, onDeleteLibrary,
     checked, onToggleCheck, onToggleCheckAll, onDeleteItems,
-    onSaveToLibrary, onTransferToLibrary, onFission, onPreciseRetest, preciseRetesting,
+    onSaveToLibrary, onFission, onPreciseRetest, preciseRetesting,
     onBatchSpeedTest, onReidentifyColo, reidentifying,
     scanRunning, agentOnline, speedPending, toast,
   } = props;
 
-  const [country, setCountry] = useState('');
+  const [countries, setCountries] = useState<string[]>([]);
+  const [countryOpen, setCountryOpen] = useState(false);
   const [maxLatency, setMaxLatency] = useState('');
   const [minRating, setMinRating] = useState<number | undefined>(undefined);
   const [minSpeed, setMinSpeed] = useState<number | undefined>(undefined);
   const [sortKey, setSortKey] = useState<TableSortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir | null>(null);
   const [managingLibs, setManagingLibs] = useState(false);
+  const [libOpen, setLibOpen] = useState(false);
   const [newLibName, setNewLibName] = useState('');
   const [saveTargetLib, setSaveTargetLib] = useState('');
-  const [transferTargetLib, setTransferTargetLib] = useState('');
   const [renamingLib, setRenamingLib] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState('');
 
   const customLibs = libraryNames.filter((n) => n !== MAIN_POOL_NAME);
-  // 转移目标：只列自定库，排除当前库
-  const transferLibs = customLibs.filter((n) => n !== libraryName);
   const countryGroups = useMemo(() => groupPoolByCountry(items), [items]);
 
   const filtered = useMemo(() => filterPool(items, {
-    country: country || undefined,
+    countries: countries.length > 0 ? countries : undefined,
     maxLatency: maxLatency ? parseInt(maxLatency, 10) : undefined,
     minRating,
     minSpeedMbps: minSpeed,
-  }), [items, country, maxLatency, minRating, minSpeed]);
+  }), [items, countries, maxLatency, minRating, minSpeed]);
 
   // 表头排序：只对筛选后的 filtered 做一份拷贝再排，不改动 filtered 本身。
   // 缺失值（没测过速、抖动/丢包率为空）无论升序降序都排最后面。
@@ -207,15 +205,6 @@ export function PoolTable(props: PoolTableProps) {
     onDeleteItems(checkedInView);
   };
 
-  // 转移到自定库（移动）：只对当前筛选后可见的已勾选 IP 操作
-  const handleTransfer = () => {
-    if (transferLibs.length === 0) { toast('请先新建一个自定库', 'info'); return; }
-    if (!checkedInView.length) { toast('请先勾选要转移的 IP', 'info'); return; }
-    if (!transferTargetLib) { toast('请先选择目标自定库', 'info'); return; }
-    if (!window.confirm(`确定把这 ${checkedInView.length} 个 IP 转移到「${transferTargetLib}」吗？目标库里相同 IP 会被覆盖，源库里会删除。`)) return;
-    onTransferToLibrary(checkedInView, transferTargetLib);
-  };
-
   // 一键复制勾选 IP：只复制当前筛选后可见的已勾选 IP，每行一个 IP:port
   const handleCopySelected = async () => {
     if (!checkedInView.length) { toast('请先勾选要复制的 IP', 'info'); return; }
@@ -247,21 +236,52 @@ export function PoolTable(props: PoolTableProps) {
       {/* 库切换 */}
       <div className="px-4 pt-4 pb-3">
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex gap-2 overflow-x-auto flex-1 min-w-0">
-            {libraryNames.map((n) => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => handleLibraryChange(n)}
-                className={`rounded-full px-3.5 py-1.5 text-sm font-medium whitespace-nowrap transition-colors ${
-                  n === libraryName
-                    ? 'bg-ios-blue text-white'
-                    : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
-                }`}
-              >
-                {n === MAIN_POOL_NAME ? '优选池' : n}
-              </button>
-            ))}
+          <button
+            type="button"
+            onClick={() => handleLibraryChange(MAIN_POOL_NAME)}
+            className={`rounded-full px-3.5 py-1.5 text-sm font-medium whitespace-nowrap transition-colors ${
+              libraryName === MAIN_POOL_NAME
+                ? 'bg-ios-blue text-white'
+                : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
+            }`}
+          >
+            优选池
+          </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setLibOpen((v) => !v)}
+              className={`rounded-full px-3.5 py-1.5 text-sm font-medium whitespace-nowrap transition-colors flex items-center gap-1 ${
+                libraryName !== MAIN_POOL_NAME
+                  ? 'bg-ios-blue text-white'
+                  : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
+              }`}
+            >
+              {libraryName !== MAIN_POOL_NAME ? libraryName : '自定库'}
+              {libOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+            {libOpen && (
+              <div className="absolute left-0 top-full mt-1 z-20 min-w-[180px] rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] shadow-lg py-1">
+                {customLibs.length === 0 && (
+                  <span className="block px-3 py-2 text-xs text-gray-400">暂无自定库，去「管理库」新建</span>
+                )}
+                {customLibs.map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => {
+                      handleLibraryChange(n);
+                      setLibOpen(false);
+                    }}
+                    className={`block w-full text-left px-3 py-2 text-sm ${
+                      n === libraryName ? 'font-medium text-ios-blue' : 'text-gray-700 dark:text-gray-200'
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -351,35 +371,48 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
-      {/* 国家筛选 */}
-      <div className="px-4 pb-3 border-t border-black/5 dark:border-white/10 pt-3">
-        <div className="flex gap-2 overflow-x-auto">
+      {/* 筛选行：地区 + 延迟 + 评级 + 速度 + 最新 */}
+      <div className="px-4 pb-3 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10 pt-3">
+        <div className="relative">
           <button
             type="button"
-            onClick={() => setCountry('')}
-            className={`rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap ${
-              !country ? 'bg-ios-blue text-white' : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
-            }`}
+            onClick={() => setCountryOpen((v) => !v)}
+            className="flex items-center gap-1 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2 text-sm"
           >
-            全部（{items.length}）
+            <span className="text-gray-700 dark:text-gray-200">
+              {countries.length === 0 ? `全部（${items.length}）` : `${countries.join('、')}（${filtered.length}）`}
+            </span>
+            {countryOpen ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
           </button>
-          {countryGroups.map((g) => (
-            <button
-              key={g.country}
-              type="button"
-              onClick={() => setCountry(g.country === country ? '' : g.country)}
-              className={`rounded-full px-3 py-1 text-xs font-medium whitespace-nowrap ${
-                country === g.country ? 'bg-ios-blue text-white' : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
-              }`}
-            >
-              {g.country}（{g.count}）
-            </button>
-          ))}
+          {countryOpen && (
+            <div className="absolute left-0 top-full mt-1 z-20 min-w-[180px] rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2 shadow-lg">
+              {countryGroups.length === 0 && <span className="text-xs text-gray-400">暂无地区</span>}
+              {countryGroups.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setCountries([])}
+                    className="flex w-full items-center gap-2 py-1.5 text-sm text-left"
+                  >
+                    <span className={countries.length === 0 ? 'font-medium text-ios-blue' : ''}>全部（{items.length}）</span>
+                  </button>
+                  <div className="max-h-56 overflow-y-auto">
+                    {countryGroups.map((g) => (
+                      <label key={g.country} className="flex items-center gap-2 py-1.5 text-sm cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={countries.includes(g.country)}
+                          onChange={() => setCountries((prev) => (prev.includes(g.country) ? prev.filter((c) => c !== g.country) : [...prev, g.country]))}
+                        />
+                        <span>{g.country}（{g.count}）</span>
+                      </label>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
-      </div>
-
-      {/* 筛选 */}
-      <div className="px-4 pb-3 flex flex-wrap items-center gap-2">
         <label className="text-xs text-gray-500 flex items-center gap-1">
           延迟 ≤
           <input
@@ -493,46 +526,25 @@ export function PoolTable(props: PoolTableProps) {
           <button type="button" className="ios-btn-danger" onClick={handleDeleteSelected} disabled={checked.size === 0}>
             <Trash2 className="w-4 h-4" /> 删除
           </button>
+          {customLibs.length > 0 && (
+            <>
+              <span className="hidden sm:block w-px h-6 bg-black/10 dark:bg-white/10" />
+              <select
+                value={saveTargetLib}
+                onChange={(e) => setSaveTargetLib(e.target.value)}
+                className="ios-input-sm"
+              >
+                <option value="">选择自定库</option>
+                {customLibs.map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+              <button type="button" className="ios-btn-gray" onClick={handleSaveToLib}>
+                保存已选
+              </button>
+            </>
+          )}
         </div>
-      </div>
-
-      {/* 保存到自定库 */}
-      {customLibs.length > 0 && (
-        <div className="px-4 pb-3 flex items-center gap-2">
-          <span className="text-xs text-gray-500">保存到自定库：</span>
-          <select
-            value={saveTargetLib}
-            onChange={(e) => setSaveTargetLib(e.target.value)}
-            className="ios-input-sm"
-          >
-            <option value="">选择自定库</option>
-            {customLibs.map((n) => (
-              <option key={n} value={n}>{n}</option>
-            ))}
-          </select>
-          <button type="button" className="ios-btn-gray" onClick={handleSaveToLib}>
-            保存已选
-          </button>
-        </div>
-      )}
-
-      {/* 转移到自定库（移动：目标库同 IP 覆盖，源库删除） */}
-      <div className="px-4 pb-3 flex items-center gap-2">
-        <span className="text-xs text-gray-500">转移到自定库：</span>
-        <select
-          value={transferTargetLib}
-          onChange={(e) => setTransferTargetLib(e.target.value)}
-          className="ios-input-sm"
-        >
-          <option value="">选择自定库</option>
-          {transferLibs.map((n) => (
-            <option key={n} value={n}>{n}</option>
-          ))}
-        </select>
-        <button type="button" className="ios-btn-gray" onClick={handleTransfer}>
-          转移已选
-        </button>
-        <span className="text-xs text-gray-400">移动：目标库同 IP 覆盖，源库删除</span>
       </div>
 
       {/* 表格：固定高度滚动区，约 15 行 + 表头，表头滚动时固定 */}

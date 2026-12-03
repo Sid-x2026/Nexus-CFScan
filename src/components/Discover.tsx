@@ -17,7 +17,7 @@ import { countryOfColo, regionOfColo, REGION_META, getColoText, type RegionId } 
 import { thresholdForRegion, loosestThreshold, type V2Settings } from '../utils/settings';
 import {
   addToBlacklist, clearBlacklist, blacklistCount,
-  groupBlacklistByColo, exportBlacklistText, downloadText, removeBlacklistGroup,
+  groupBlacklistByColo, exportBlacklistText, downloadText, removeBlacklistGroups,
   type BlacklistMap,
 } from '../utils/blacklist';
 import {
@@ -534,16 +534,47 @@ export function Discover(props: DiscoverProps) {
     toast('黑名单已导出', 'success');
   };
 
-  // ---- 黑名单单个分组删除 ----
-  const handleDeleteBlacklistGroup = (groupKey: string, label: string, count: number) => {
-    if (window.confirm(`确定要删除黑名单里的「${label}」吗？共 ${count} 个 IP，删除后这些 IP 下次扫描时会重新扫。`)) {
-      onBlacklistChange(removeBlacklistGroup(blacklist, groupKey));
-      toast(`已删除「${label}」（${count} 个 IP）`, 'success');
-    }
-  };
-
+  // ---- 黑名单下拉框：勾选分组后导出 / 清除 ----
+  // 下拉框按机房动态列出各 IP 库（没有的地区不显示），单个库没有直接删的 ×；
+  // 勾上的库支持导出和清除。清除后这些 IP 就不在黑名单里了，下次扫描会重新扫
+  // （不再过滤）；全选勾上就是整个黑名单，导出/清除等同于导出全部/清空。
+  const [blOpen, setBlOpen] = useState(false);
+  const [blChecked, setBlChecked] = useState<Set<string>>(new Set());
   const blGroups = groupBlacklistByColo(blacklist);
   const blCount = blacklistCount(blacklist);
+  const toggleBlCheck = (key: string) => {
+    setBlChecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+  const toggleBlCheckAll = () => {
+    if (blChecked.size === blGroups.length && blGroups.length > 0) setBlChecked(new Set());
+    else setBlChecked(new Set(blGroups.map((g) => g.key)));
+  };
+  const handleExportCheckedBlacklist = () => {
+    if (blChecked.size === 0) return;
+    const filtered: BlacklistMap = {};
+    for (const [ip, entry] of Object.entries(blacklist)) {
+      const k = entry.colo || entry.country || '未知';
+      if (blChecked.has(k)) filtered[ip] = entry;
+    }
+    const text = exportBlacklistText(filtered);
+    downloadText(`cfscan-blacklist-selected-${new Date().toISOString().slice(0, 10)}.txt`, text);
+    toast(`已导出勾选的 ${blChecked.size} 个库`, 'success');
+  };
+  const handleClearCheckedBlacklist = () => {
+    if (blChecked.size === 0) return;
+    const keys = [...blChecked];
+    const total = blGroups.filter((g) => blChecked.has(g.key)).reduce((s, g) => s + g.ips.length, 0);
+    if (window.confirm(`确定要清除勾选的 ${keys.length} 个库吗？共 ${total} 个 IP，清除后这些 IP 下次扫描时会重新扫。`)) {
+      onBlacklistChange(removeBlacklistGroups(blacklist, keys));
+      setBlChecked(new Set());
+      toast(`已清除勾选的 ${keys.length} 个库（${total} 个 IP）`, 'success');
+    }
+  };
 
   // 扫描进度百分比：优先用已扫 / 本次将扫，拿不到时退回批数
   const scanProgressPct = scanRunning
@@ -876,6 +907,7 @@ export function Discover(props: DiscoverProps) {
                   if (window.confirm('确定要清空已扫黑名单吗？清空后这些 IP 下次扫描时会重新扫。')) {
                     clearBlacklist();
                     onBlacklistChange({});
+                    setBlChecked(new Set());
                     toast('黑名单已清空', 'success');
                   }
                 }}
@@ -884,33 +916,61 @@ export function Discover(props: DiscoverProps) {
               </button>
             </div>
           </div>
-          <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口），下次扫描先过滤。按机房分组导出：</p>
-          <div className="flex flex-wrap gap-2">
-            {blGroups.length === 0 && <span className="text-xs text-gray-400">暂无黑名单记录</span>}
-            {blGroups.map((g) => (
-              <span
-                key={g.key}
-                className="inline-flex items-center rounded-full bg-ios-gray-2 dark:bg-[#2C2C2E] pl-3 pr-1 py-1"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleExportBlacklist(g.key)}
-                  className="text-xs font-medium text-gray-600 dark:text-gray-300"
-                  title={`导出 ${g.label} 的 ${g.ips.length} 个 IP`}
-                >
-                  {g.label}（{g.ips.length}）
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteBlacklistGroup(g.key, g.label, g.ips.length)}
-                  className="ml-1 flex h-4 w-4 items-center justify-center rounded-full text-gray-400 hover:bg-ios-red/10 hover:text-ios-red"
-                  title={`删除 ${g.label}（${g.ips.length} 个 IP）`}
-                >
-                  ×
-                </button>
-              </span>
-            ))}
-          </div>
+          <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口），下次扫描先过滤。点下面按机房管理：</p>
+          <button
+            type="button"
+            onClick={() => setBlOpen((v) => !v)}
+            className="flex w-full items-center justify-between rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2 text-sm"
+          >
+            <span className="text-gray-700 dark:text-gray-200">按机房管理（{blGroups.length} 个库）{blChecked.size > 0 ? ` · 已选 ${blChecked.size} 个` : ''}</span>
+            {blOpen ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
+          </button>
+          {blOpen && (
+            <div className="mt-2 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2">
+              {blGroups.length === 0 && <span className="text-xs text-gray-400">暂无黑名单记录</span>}
+              {blGroups.length > 0 && (
+                <>
+                  <label className="flex items-center gap-2 py-1.5 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={blChecked.size === blGroups.length && blGroups.length > 0}
+                      onChange={toggleBlCheckAll}
+                    />
+                    <span className="font-medium">全选</span>
+                    <span className="text-xs text-gray-400">全选就是整个黑名单</span>
+                  </label>
+                  <div className="max-h-56 overflow-y-auto">
+                    {blGroups.map((g) => (
+                      <label key={g.key} className="flex items-center gap-2 py-1.5 text-sm cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={blChecked.has(g.key)}
+                          onChange={() => toggleBlCheck(g.key)}
+                        />
+                        <span>{g.label}（{g.ips.length}）</span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex gap-2 pt-2 mt-1 border-t border-gray-100 dark:border-[#3A3A3C]">
+                    <button
+                      type="button" className="ios-btn-gray disabled:opacity-40"
+                      disabled={blChecked.size === 0}
+                      onClick={handleExportCheckedBlacklist}
+                    >
+                      <Download className="w-3.5 h-3.5" /> 导出已选
+                    </button>
+                    <button
+                      type="button" className="ios-btn-gray text-ios-red disabled:opacity-40"
+                      disabled={blChecked.size === 0}
+                      onClick={handleClearCheckedBlacklist}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> 清除已选
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </div>
 
         {/* 0 结果：扩大再扫 */}
