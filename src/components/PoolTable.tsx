@@ -49,6 +49,8 @@ interface PoolTableProps {
   onReidentifyPauseToggle: () => void;
   onReidentifyStop: () => void;
   reidentifyLogs: string[];
+  retestLogs: string[];
+  speedLogs: string[];
   scanRunning: boolean;
   agentOnline: boolean;
   speedPending: Set<string>;
@@ -68,7 +70,7 @@ export function PoolTable(props: PoolTableProps) {
     onBatchSpeedTest, speedProgress, speedPaused, onSpeedPauseToggle, onSpeedStop,
     onReidentifyColo, reidentifying,
     reidentifyProgress, reidentifyPaused, onReidentifyPauseToggle, onReidentifyStop,
-    reidentifyLogs,
+    reidentifyLogs, retestLogs, speedLogs,
     scanRunning, agentOnline, speedPending, toast,
   } = props;
 
@@ -84,6 +86,21 @@ export function PoolTable(props: PoolTableProps) {
     const el = reidentifyLogBoxRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [reidentifyLogs, reidentifyLogOpen]);
+  // 延迟复测 / 测速日志面板：和重新识别日志同一个做法
+  const [retestLogOpen, setRetestLogOpen] = useState(true);
+  useEffect(() => { if (preciseRetesting) setRetestLogOpen(true); }, [preciseRetesting]);
+  const retestLogBoxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = retestLogBoxRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [retestLogs, retestLogOpen]);
+  const [speedLogOpen, setSpeedLogOpen] = useState(true);
+  useEffect(() => { if (speedProgress) setSpeedLogOpen(true); }, [speedProgress]);
+  const speedLogBoxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = speedLogBoxRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [speedLogs, speedLogOpen]);
   const [managingLibs, setManagingLibs] = useState(false);
   const [newLibName, setNewLibName] = useState('');
   const [saveTargetLib, setSaveTargetLib] = useState('');
@@ -510,7 +527,7 @@ export function PoolTable(props: PoolTableProps) {
             type="button" className="ios-btn-gray"
             onClick={onPreciseRetest}
             disabled={preciseRetesting || speedPending.size > 0 || scanRunning || !agentOnline}
-            title="分 3 轮跑，每轮把池子顶部 20 个（按延迟）从头测一遍；第一轮出延迟，3 轮跑完算抖动、丢包率，评级更准；测速进行中时不可用（两边不同时跑，防 CF 限流）"
+            title="分 3 轮跑，每轮把勾选的 IP 从头测一遍；第一轮出延迟，3 轮跑完算抖动、丢包率，评级更准；测速进行中时不可用（两边不同时跑，防 CF 限流）"
           >
             <Gauge className="w-4 h-4" /> {preciseRetesting ? '复测中…' : '延迟复测'}
           </button>
@@ -518,7 +535,7 @@ export function PoolTable(props: PoolTableProps) {
             type="button" className="ios-btn-gray"
             onClick={onBatchSpeedTest}
             disabled={speedPending.size > 0 || preciseRetesting || scanRunning || !agentOnline}
-            title="对池子顶部 20 个（按延迟）批量测速（下载速度），顺序跑；复测进行中时不可用（两边不同时跑，防 CF 限流）"
+            title="对勾选的 IP 批量测速（下载速度），顺序跑；复测进行中时不可用（两边不同时跑，防 CF 限流）"
           >
             <Zap className="w-4 h-4" /> {speedPending.size > 0 ? '测速中…' : '测速'}
           </button>
@@ -632,6 +649,54 @@ export function PoolTable(props: PoolTableProps) {
               <div className="text-gray-500">正在识别…</div>
             ) : (
               reidentifyLogs.map((line, i) => (
+                <div key={i} className="whitespace-pre-wrap break-words text-gray-200">{line}</div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 延迟复测日志：有日志或正在复测时显示，× 关闭后下一轮开始再自动打开 */}
+      {(retestLogs.length > 0 || preciseRetesting) && retestLogOpen && (
+        <div className="border-t border-black/5 dark:border-white/10">
+          <div className="px-4 py-2 flex items-center gap-2">
+            <span className="font-semibold text-sm flex-1">延迟复测日志</span>
+            {retestProgress && (
+              <span className="text-xs text-gray-400">{retestProgress.done}/{retestProgress.total}</span>
+            )}
+            <button type="button" className="ios-btn-text" onClick={() => setRetestLogOpen(false)} title="关闭日志">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div ref={retestLogBoxRef} className="h-[180px] overflow-y-auto px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
+            {retestLogs.length === 0 ? (
+              <div className="text-gray-500">正在复测…</div>
+            ) : (
+              retestLogs.map((line, i) => (
+                <div key={i} className="whitespace-pre-wrap break-words text-gray-200">{line}</div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 测速日志：有日志或正在测速时显示，× 关闭后下一轮开始再自动打开 */}
+      {(speedLogs.length > 0 || speedProgress) && speedLogOpen && (
+        <div className="border-t border-black/5 dark:border-white/10">
+          <div className="px-4 py-2 flex items-center gap-2">
+            <span className="font-semibold text-sm flex-1">测速日志</span>
+            {speedProgress && (
+              <span className="text-xs text-gray-400">{speedProgress.done}/{speedProgress.total}</span>
+            )}
+            <button type="button" className="ios-btn-text" onClick={() => setSpeedLogOpen(false)} title="关闭日志">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div ref={speedLogBoxRef} className="h-[180px] overflow-y-auto px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
+            {speedLogs.length === 0 ? (
+              <div className="text-gray-500">正在测速…</div>
+            ) : (
+              speedLogs.map((line, i) => (
                 <div key={i} className="whitespace-pre-wrap break-words text-gray-200">{line}</div>
               ))
             )}

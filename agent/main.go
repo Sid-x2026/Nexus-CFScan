@@ -1019,7 +1019,7 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	}
 	speedURL := strings.TrimSpace(req.SpeedURL)
 	if speedURL == "" || speedURL == "auto" {
-		speedURL = "https://nexus-cfscan.pages.dev/speedtest-20mb.bin"
+		speedURL = "https://speed.cloudflare.com/__down?bytes=99999999"
 	}
 	// 窗口测速不用固定总时长：建连用 dialTimeout，读数用 6 秒窗口，
 	// 整体由下面 client.Timeout（14 s）兜底，须小于前端 /speed 的 15 s 超时。
@@ -1027,7 +1027,7 @@ func handleSpeed(w http.ResponseWriter, r *http.Request) {
 	if req.TimeoutMs > 0 && time.Duration(req.TimeoutMs)*time.Millisecond < dialTimeout {
 		dialTimeout = time.Duration(req.TimeoutMs) * time.Millisecond
 	}
-	// SNI 必须用测速地址自己的域名：文件在测速地址自己的域名上（自家 Pages 20MB 文件），
+	// SNI 必须用测速地址自己的域名：文件在测速地址自己的域名上（speed.cloudflare.com 的 __down 接口），
 	// 拿探针域名（节点域名）当 SNI 会把请求指到节点那边去，文件不存在，全都失败。
 	speedHost := "speed.cloudflare.com"
 	if u, err := url.Parse(speedURL); err == nil && u.Hostname() != "" {

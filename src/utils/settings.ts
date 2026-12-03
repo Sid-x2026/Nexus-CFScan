@@ -3,7 +3,7 @@
 
 import { REGION_META, type RegionId } from './colo';
 
-export const SPEED_URL = 'https://nexus-cfscan.pages.dev/speedtest-20mb.bin';
+export const SPEED_URL = 'https://speed.cloudflare.com/__down?bytes=99999999';
 
 export interface RegionThresholds {
   asia: number;
