@@ -324,7 +324,7 @@ export default function App() {
         } finally {
           speedAbortRef.current = null;
         }
-        // 队首测完（无论成败都移出），每条间隔 2.5 秒、每 10 条再停 20 秒（SHU 2026-12-03，防速度测试端限流）
+        // 队首测完（无论成败都移出），间隔分档（SHU 2026-12-03：每条 3 秒、每 5 条 10 秒、每 20 条 20 秒、每 50 条 1 分钟，防速度测试端限流；50 是 20 和 5 的倍数，先判 50 再判 20 再判 5）
         speedQueueRef.current = speedQueueRef.current.slice(1);
         setSpeedPending((prev) => {
           const next = new Set(prev);
@@ -334,9 +334,10 @@ export default function App() {
         speedDoneRef.current += 1;
         setSpeedProgress({ done: speedDoneRef.current, total: speedTotalRef.current });
         if (speedQueueRef.current.length > 0) {
-          const isBatchGap = speedDoneRef.current % 10 === 0;
-          if (isBatchGap) logLine(`已测 ${speedDoneRef.current} 个，间隔 20 秒…`);
-          await sleepGap(isBatchGap ? 20000 : 2500, speedPausedRef, speedStopRef, false);
+          const done = speedDoneRef.current;
+          const gapMs = done % 50 === 0 ? 60000 : done % 20 === 0 ? 20000 : done % 5 === 0 ? 10000 : 3000;
+          if (gapMs > 3000) logLine(`已测 ${done} 个，间隔 ${gapMs / 1000} 秒…`);
+          await sleepGap(gapMs, speedPausedRef, speedStopRef, false);
         }
       }
     } finally {
@@ -518,6 +519,127 @@ export default function App() {
     retestPausedRef.current = false;
     setRetestPaused(false);
     retestAbortRef.current?.abort();
+  };
+
+  // ---- 单轮测延迟：只跑一轮，快速刷新勾选 IP 的延迟（SHU 2026-12-03：美国节点多，
+  // 想快速过掉延迟高的；3 轮的延迟测试太慢）；只更新 latencyMs（显示的延迟），
+  // 不碰 latencies/抖动/丢包率（那是 3 轮测试的活，评级门槛也不受影响；评级分会随新延迟重算，
+  // 因为 toPoolItem 里 ratingOf 用的是当前 latencyMs）；失败的不改延迟，只记日志。
+  // 每条间隔 300ms、每 100 个停 20 秒；过程日志写 singleLogs，面板里显示。 ----
+  const [singleTesting, setSingleTesting] = useState(false);
+  const [singleProgress, setSingleProgress] = useState<{ done: number; total: number } | null>(null);
+  const [singlePaused, setSinglePaused] = useState(false);
+  const singlePausedRef = useRef(false);
+  const singleStopRef = useRef(false);
+  const singleAbortRef = useRef<AbortController | null>(null);
+  const [singleLogs, setSingleLogs] = useState<string[]>([]);
+  const handleSingleLatency = async () => {
+    if (!agentBaseUrl || singleTesting) return;
+    // 目标 = 当前库里已勾选的 IP（和延迟测试、速度测试一个范围；按延迟排，没延迟的排最后）
+    const targets = [...viewItems]
+      .filter((it) => checked.has(poolKey(it.ip, it.port)))
+      .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999));
+    if (!targets.length) { showToast('先勾选要单轮测延迟的 IP', 'info'); return; }
+    const total = targets.length;
+    setSingleTesting(true);
+    singleStopRef.current = false;
+    singlePausedRef.current = false;
+    setSinglePaused(false);
+    setSingleProgress({ done: 0, total });
+    setSingleLogs([]);
+    const logLine = (msg: string) => {
+      const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      setSingleLogs((prev) => [...prev, `${time} ${msg}`].slice(-200));
+    };
+    let attempted = 0;
+    let updated = 0;
+    let stopped = false;
+    const saveNow = async () => {
+      if (currentLibrary === MAIN_POOL_NAME) {
+        await saveLibrary(MAIN_POOL_NAME, mainPoolRef.current).catch(() => undefined);
+      } else {
+        await saveLibrary(currentLibrary, customItemsRef.current).catch(() => undefined);
+      }
+    };
+    try {
+      for (const item of targets) {
+        if (singleStopRef.current) { stopped = true; break; }
+        if (scanRunningRef.current) { showToast('扫描进行中，已停止单轮延迟', 'info'); stopped = true; break; }
+        if (!agentOnlineRef.current) { showToast('本地代理已断开，已停止单轮延迟', 'error'); stopped = true; break; }
+        if (singlePausedRef.current) {
+          if (!(await waitWhilePaused(singlePausedRef, singleStopRef, true))) { stopped = true; break; }
+        }
+        const key = poolKey(item.ip, item.port);
+        const controller = new AbortController();
+        singleAbortRef.current = controller;
+        try {
+          const res = await latencySingle(agentBaseUrl, {
+            host: item.ip, ip: item.ip, port: item.port, rounds: 1, timeoutMs: 3000,
+          }, controller.signal);
+          if (res.ok && (res.latencyF !== undefined || res.latency !== undefined)) {
+            const sample = res.latencyF !== undefined ? res.latencyF : (res.latency as number);
+            const patch: Partial<PoolItem> = { latencyMs: Math.round(sample) };
+            const apply = (prev: PoolItem[]) => prev.map((it) =>
+              poolKey(it.ip, it.port) === key ? toPoolItem({ ...it, ...patch }) : it,
+            );
+            if (currentLibrary === MAIN_POOL_NAME) {
+              setMainPool(apply);
+            } else {
+              setCustomItems(apply);
+            }
+            updated++;
+            logLine(`${item.ip}:${item.port} ${sample.toFixed(1)}ms`);
+          } else {
+            logLine(`${item.ip}:${item.port} 失败（延迟未改）`);
+          }
+        } catch (e) {
+          // 点了停止：中断后直接退出；后端关了（连不上）：也直接停，别把剩下的一直跑完
+          if (singleStopRef.current) { stopped = true; break; }
+          if (e instanceof TypeError) { showToast('本地代理连接失败，已停止单轮延迟', 'error'); stopped = true; break; }
+          logLine(`${item.ip}:${item.port} 失败（延迟未改）`);
+        } finally {
+          singleAbortRef.current = null;
+        }
+        if (singleStopRef.current) { stopped = true; break; }
+        attempted++;
+        setSingleProgress({ done: attempted, total });
+        // 每 100 个停 20 秒（和延迟测试一个做法）；最后一条不用等
+        if (attempted % 100 === 0 && attempted < total) {
+          logLine(`已测 ${attempted} 个，间隔 20 秒…`);
+          await sleepGap(20000, singlePausedRef, singleStopRef, true);
+        }
+        await sleep(300);
+      }
+      await saveNow();
+      logLine(
+        stopped ? `已停止单轮延迟：${updated}/${targets.length} 个已更新` : `单轮延迟完成：${updated}/${targets.length} 个已更新`,
+      );
+      showToast(
+        stopped ? `已停止单轮延迟：${updated}/${targets.length} 个已更新` : `单轮延迟完成：${updated}/${targets.length} 个已更新`,
+        stopped ? 'info' : 'success',
+      );
+    } finally {
+      setSingleTesting(false);
+      setSingleProgress(null);
+      singlePausedRef.current = false;
+      singleStopRef.current = false;
+      setSinglePaused(false);
+    }
+  };
+
+  // 单轮延迟暂停 / 停止：停止中断正在跑的 /latency
+  const toggleSinglePause = () => {
+    if (!singleTesting) return;
+    const next = !singlePausedRef.current;
+    singlePausedRef.current = next;
+    setSinglePaused(next);
+  };
+  const stopSingle = () => {
+    if (!singleTesting) return;
+    singleStopRef.current = true;
+    singlePausedRef.current = false;
+    setSinglePaused(false);
+    singleAbortRef.current?.abort();
   };
 
   // ---- 机房定位：对机房未知的 IP 逐个调 /probe 重拿机房（手动，无重试） ----
@@ -879,6 +1001,12 @@ export default function App() {
             retestPaused={retestPaused}
             onRetestPauseToggle={toggleRetestPause}
             onRetestStop={stopRetest}
+            onSingleLatency={handleSingleLatency}
+            singleTesting={singleTesting}
+            singleProgress={singleProgress}
+            singlePaused={singlePaused}
+            onSinglePauseToggle={toggleSinglePause}
+            onSingleStop={stopSingle}
             onBatchSpeedTest={handleBatchSpeedTest}
             speedProgress={speedProgress}
             speedPaused={speedPaused}
@@ -892,6 +1020,7 @@ export default function App() {
             onReidentifyStop={stopReidentify}
             reidentifyLogs={reidentifyLogs}
             retestLogs={retestLogs}
+            singleLogs={singleLogs}
             speedLogs={speedLogs}
             scanRunning={scanRunning}
             agentOnline={agentOnline}

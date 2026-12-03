@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Trash2, Split, Plus, Gauge, ChevronDown, ChevronUp, Pencil, X, Zap, Copy, MapPin,
-  Pause, Play, Square, Eraser,
+  Pause, Play, Square, Eraser, Timer,
 } from 'lucide-react';
 import {
   MAIN_POOL_NAME, groupPoolByCountry, filterPool,
@@ -35,6 +35,13 @@ interface PoolTableProps {
   retestPaused: boolean;
   onRetestPauseToggle: () => void;
   onRetestStop: () => void;
+  /** 单轮测延迟：只跑一轮，快速刷新勾选 IP 的延迟（SHU 2026-12-03：美国节点多，想快速过掉延迟高的） */
+  onSingleLatency: () => void;
+  singleTesting: boolean;
+  singleProgress: { done: number; total: number } | null;
+  singlePaused: boolean;
+  onSinglePauseToggle: () => void;
+  onSingleStop: () => void;
   onBatchSpeedTest: () => void;
   speedProgress: { done: number; total: number } | null;
   speedPaused: boolean;
@@ -49,6 +56,7 @@ interface PoolTableProps {
   onReidentifyStop: () => void;
   reidentifyLogs: string[];
   retestLogs: string[];
+  singleLogs: string[];
   speedLogs: string[];
   scanRunning: boolean;
   agentOnline: boolean;
@@ -84,10 +92,11 @@ export function PoolTable(props: PoolTableProps) {
     checked, onToggleCheck, onToggleCheckAll, onDeleteItems, onClearMeasuredData,
     onSaveToLibrary, onFission, onPreciseRetest, preciseRetesting,
     retestProgress, retestPaused, onRetestPauseToggle, onRetestStop,
+    onSingleLatency, singleTesting, singleProgress, singlePaused, onSinglePauseToggle, onSingleStop,
     onBatchSpeedTest, speedProgress, speedPaused, onSpeedPauseToggle, onSpeedStop,
     onReidentifyColo, reidentifying,
     reidentifyProgress, reidentifyPaused, onReidentifyPauseToggle, onReidentifyStop,
-    reidentifyLogs, retestLogs, speedLogs,
+    reidentifyLogs, retestLogs, singleLogs, speedLogs,
     scanRunning, agentOnline, speedPending, toast,
   } = props;
 
@@ -118,6 +127,14 @@ export function PoolTable(props: PoolTableProps) {
     const el = speedLogBoxRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [speedLogs, speedLogOpen]);
+  // 单轮延迟日志面板：和延迟测试日志同一个做法
+  const [singleLogOpen, setSingleLogOpen] = useState(true);
+  useEffect(() => { if (singleTesting) setSingleLogOpen(true); }, [singleTesting]);
+  const singleLogBoxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = singleLogBoxRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [singleLogs, singleLogOpen]);
   const [managingLibs, setManagingLibs] = useState(false);
   const [newLibName, setNewLibName] = useState('');
   const [saveTargetLib, setSaveTargetLib] = useState('');
@@ -410,6 +427,12 @@ export function PoolTable(props: PoolTableProps) {
       paused: retestPaused, onPause: onRetestPauseToggle, onStop: onRetestStop,
     });
   }
+  if (singleTesting && singleProgress) {
+    activeTasks.push({
+      key: 'single', label: '单轮延迟', progress: singleProgress,
+      paused: singlePaused, onPause: onSinglePauseToggle, onStop: onSingleStop,
+    });
+  }
   if (speedProgress && speedPending.size > 0) {
     activeTasks.push({
       key: 'speed', label: '速度测试', progress: speedProgress,
@@ -589,8 +612,16 @@ export function PoolTable(props: PoolTableProps) {
         <div className="flex gap-2 ml-auto flex-wrap">
           <button
             type="button" className="ios-btn-gray"
+            onClick={onSingleLatency}
+            disabled={singleTesting || preciseRetesting || speedPending.size > 0 || scanRunning || !agentOnline}
+            title="只跑一轮，快速刷新勾选 IP 的延迟；不算抖动、丢包率，不碰评级门槛；想筛掉延迟高的先用它"
+          >
+            <Timer className="w-4 h-4" /> {singleTesting ? '测试中…' : '单轮延迟'}
+          </button>
+          <button
+            type="button" className="ios-btn-gray"
             onClick={onPreciseRetest}
-            disabled={preciseRetesting || speedPending.size > 0 || scanRunning || !agentOnline}
+            disabled={preciseRetesting || singleTesting || speedPending.size > 0 || scanRunning || !agentOnline}
             title="分 3 轮跑，每轮把勾选的 IP 从头测一遍；第一轮出延迟，3 轮跑完算抖动、丢包率，评级更准；速度测试进行中时不可用（两边不同时跑，防 CF 限流）"
           >
             <Gauge className="w-4 h-4" /> {preciseRetesting ? '测试中…' : '延迟测试'}
@@ -598,7 +629,7 @@ export function PoolTable(props: PoolTableProps) {
           <button
             type="button" className="ios-btn-gray"
             onClick={onBatchSpeedTest}
-            disabled={speedPending.size > 0 || preciseRetesting || scanRunning || !agentOnline}
+            disabled={speedPending.size > 0 || preciseRetesting || singleTesting || scanRunning || !agentOnline}
             title="对勾选的 IP 批量测下载速度，顺序跑；延迟测试进行中时不可用（两边不同时跑，防 CF 限流）"
           >
             <Zap className="w-4 h-4" /> {speedPending.size > 0 ? '测试中…' : '速度测试'}
@@ -690,6 +721,30 @@ export function PoolTable(props: PoolTableProps) {
               <div className="text-gray-500">正在延迟测试…</div>
             ) : (
               retestLogs.map((line, i) => (
+                <div key={i} className={`whitespace-pre-wrap break-words ${logLineClass(line)}`}>{line}</div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 单轮延迟日志：有日志或正在测试时显示，× 关闭后下一轮开始再自动打开 */}
+      {(singleLogs.length > 0 || singleTesting) && singleLogOpen && (
+        <div className="border-t border-black/5 dark:border-white/10">
+          <div className="px-4 py-2 flex items-center gap-2">
+            <span className="font-semibold text-sm flex-1">单轮延迟日志</span>
+            {singleProgress && (
+              <span className="text-xs text-gray-400">{singleProgress.done}/{singleProgress.total}</span>
+            )}
+            <button type="button" className="ios-btn-text" onClick={() => setSingleLogOpen(false)} title="关闭日志">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div ref={singleLogBoxRef} className="mx-4 mb-3 h-[264px] overflow-y-auto rounded-lg border border-black/10 dark:border-white/10 px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
+            {singleLogs.length === 0 ? (
+              <div className="text-gray-500">正在单轮测延迟…</div>
+            ) : (
+              singleLogs.map((line, i) => (
                 <div key={i} className={`whitespace-pre-wrap break-words ${logLineClass(line)}`}>{line}</div>
               ))
             )}
