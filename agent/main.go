@@ -37,7 +37,7 @@ import (
 )
 
 const (
-	version     = "0.3.0" // 0.3.0：限流判定改成连续失败 streak（连续 50 个探针握手失败、中间无通过才判限流）+ trace 429>=3；删掉失败率百分比触发（死段会误判）
+	version     = "0.3.1" // 0.3.1：/progress 增加 failed 失败清单（握手失败 probe-failed / 没走到探针 not-passed），前端黑名单的「未知」按失败原因拆成三组；其余逻辑（阈值、限流判定、池子、attempted）不动
 	serviceName = "nexus-cfscan-agent"
 	basePort    = 13335
 	maxPortTry  = 10
@@ -134,6 +134,11 @@ type progressResp struct {
 	// batch before writing the blacklist, so IPs never scanned because
 	// the scan was stopped mid-batch are not blacklisted).
 	Attempted       []string     `json:"attempted,omitempty"`
+	// Failed: 失败清单（v0.3.1+）。measureTarget 里丢弃的 IP 按死在哪一步记录，
+	// 全量累计返回，前端合并进 map 写黑名单时给「未知」分类（重复写幂等）。
+	// stage 只取两个值：probe-failed（TLS 握手失败）、not-passed（没走到探针：
+	// TCP 拨号失败，或延迟/丢包超阈值）。被停止打断、没测完的 IP 不记。
+	Failed          []failedEntry `json:"failed,omitempty"`
 	StartedAt       int64         `json:"startedAt"`
 	FinishedAt      int64         `json:"finishedAt"`
 	RateLimited     bool          `json:"rateLimited,omitempty"`
@@ -143,6 +148,15 @@ type progressResp struct {
 // ---------------------------------------------------------------------------
 // Task state
 // ---------------------------------------------------------------------------
+
+// failedEntry：扫描里丢弃的一个 IP 及其失败阶段（v0.3.1+，随 /progress 返回）。
+// Stage 只取两个值：probe-failed（TLS 握手失败）、not-passed（没走到探针：
+// TCP 拨号失败，或延迟/丢包超阈值）。探针成功但 trace 没拿到机房的不进这里，
+// 那种有结果返回，前端按「在结果里但没 colo」识别为 no-colo。
+type failedEntry struct {
+	IP    string `json:"ip"`
+	Stage string `json:"stage"`
+}
 
 type scanTask struct {
 	id         string
@@ -181,6 +195,10 @@ type scanTask struct {
 	// /progress; the frontend uses the latest copy to blacklist only IPs
 	// that were actually scanned.
 	attempted []string
+	// failed: 丢弃的 IP 按失败阶段记录（v0.3.1+，measureTarget 的 return nil
+	// 分支里记，task.mu 保护；被停止打断的 ctx.Err() 分支不记）。随 /progress
+	// 全量累计返回，前端写黑名单时按 stage 把「未知」拆成三组。
+	failed []failedEntry
 	// final: sorted by latency, capped to topN — set when the task finishes,
 	// served to a fresh reader (since=0) after completion.
 	final []AgentResult
@@ -547,6 +565,10 @@ func measureTarget(ctx context.Context, task *scanTask, t Target, p ScanPayload)
 		return nil
 	}
 	if len(latencies) == 0 {
+		// TCP 拨号全轮失败，没走到探针：记 not-passed。
+		task.mu.Lock()
+		task.failed = append(task.failed, failedEntry{IP: t.IP, Stage: "not-passed"})
+		task.mu.Unlock()
 		return nil
 	}
 	best := latencies[0]
@@ -575,6 +597,10 @@ func measureTarget(ctx context.Context, task *scanTask, t Target, p ScanPayload)
 		}
 	}
 	if best > effectiveLatencyLimit || lossPct > p.LossLimit {
+		// 延迟或丢包超阈值，没走到探针：记 not-passed。
+		task.mu.Lock()
+		task.failed = append(task.failed, failedEntry{IP: t.IP, Stage: "not-passed"})
+		task.mu.Unlock()
 		return nil
 	}
 	jitter := 0
@@ -628,6 +654,10 @@ func measureTarget(ctx context.Context, task *scanTask, t Target, p ScanPayload)
 	}
 	if probeHost != "" && isDomain(probeHost) && !probeOK {
 		atomic.AddInt64(&task.probeFailed, 1)
+		// TLS 握手失败：记 probe-failed。
+		task.mu.Lock()
+		task.failed = append(task.failed, failedEntry{IP: t.IP, Stage: "probe-failed"})
+		task.mu.Unlock()
 		if n := atomic.AddInt64(&task.consecProbeFail, 1); n >= rateLimitConsecFail {
 			setRateLimited(task, fmt.Sprintf("连续 %d 个探针握手失败，中间无通过", n))
 		}
@@ -1243,6 +1273,10 @@ func handleProgress(w http.ResponseWriter, r *http.Request) {
 	// attempted 全量累计返回（前端用最新一份过滤本批，只记真正扫过的 IP）。
 	if len(t.attempted) > 0 {
 		resp.Attempted = append([]string(nil), t.attempted...)
+	}
+	// failed 全量累计返回（前端按 IP 合并进 map，重复写幂等）。
+	if len(t.failed) > 0 {
+		resp.Failed = append([]failedEntry(nil), t.failed...)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

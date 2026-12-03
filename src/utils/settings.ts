@@ -22,6 +22,8 @@ export interface V2Settings {
   defaultCount: number;
   /** 默认线程数 */
   defaultThreads: number;
+  /** 扫描延迟上限（ms）：agent 探针的门槛，拨号超过的不做探针；进池仍按各地区阈值 */
+  scanLatencyCapMs: number;
 }
 
 export const DEFAULT_SETTINGS: V2Settings = {
@@ -34,6 +36,7 @@ export const DEFAULT_SETTINGS: V2Settings = {
   batchIntervalSec: 30,
   defaultCount: 500,
   defaultThreads: 32,
+  scanLatencyCapMs: 500,
 };
 
 const SETTINGS_KEY = 'CFSCAN_V2_SETTINGS';
@@ -56,6 +59,10 @@ export function loadSettings(): V2Settings {
     batchIntervalSec: [20, 30, 50].includes(saved.batchIntervalSec ?? 0) ? (saved.batchIntervalSec as number) : DEFAULT_SETTINGS.batchIntervalSec,
     defaultCount: saved.defaultCount ?? DEFAULT_SETTINGS.defaultCount,
     defaultThreads: saved.defaultThreads ?? DEFAULT_SETTINGS.defaultThreads,
+    // 扫描延迟上限：只认 100–3000 内的整数档，旧档/非法值落回默认 500。
+    scanLatencyCapMs: (typeof saved.scanLatencyCapMs === 'number' && Number.isFinite(saved.scanLatencyCapMs) && saved.scanLatencyCapMs >= 100 && saved.scanLatencyCapMs <= 3000)
+      ? Math.round(saved.scanLatencyCapMs)
+      : DEFAULT_SETTINGS.scanLatencyCapMs,
   };
 }
 

@@ -327,18 +327,32 @@ export default function App() {
 
   // ---- 重新识别机房：对机房未知的 IP 逐个调 /probe 重拿机房（手动，无重试） ----
   const [reidentifying, setReidentifying] = useState(false);
+  const [reidentifyProgress, setReidentifyProgress] = useState<{ done: number; total: number } | null>(null);
+  const [reidentifyLogs, setReidentifyLogs] = useState<string[]>([]);
   const handleReidentifyColo = async (items: PoolItem[]) => {
     if (!agentBaseUrl || reidentifying) return;
     if (scanRunningRef.current) { showToast('扫描进行中，请等扫描结束再识别', 'info'); return; }
     const targets = items.filter((it) => !it.colo);
     if (!targets.length) { showToast('没有机房未知的 IP', 'info'); return; }
     setReidentifying(true);
+    setReidentifyProgress({ done: 0, total: targets.length });
+    setReidentifyLogs([]);
+    // 日志由前端在每次探针返回时直接记（agent 的 /probe 只在失败时写日志，成功的不写）
+    const logLine = (msg: string) => {
+      const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      setReidentifyLogs((prev) => [...prev, `${time} ${msg}`].slice(-200));
+    };
+    const bumpDone = () => setReidentifyProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : prev));
     let updated = 0;
     let stillUnknown = 0;
     let failed = 0;
     try {
       for (const item of targets) {
-        if (scanRunningRef.current) { showToast('扫描进行中，已停止识别', 'info'); break; }
+        if (scanRunningRef.current) {
+          showToast('扫描进行中，已停止识别', 'info');
+          logLine(`${item.ip}:${item.port} → 扫描开始，已停止识别`);
+          break;
+        }
         const key = poolKey(item.ip, item.port);
         try {
           const res = await probeSingle(agentBaseUrl, {
@@ -353,19 +367,25 @@ export default function App() {
             setMainPool(applyColo);
             setCustomItems(applyColo);
             updated++;
+            logLine(`${item.ip}:${item.port} → ${res.colo} ${next.country}`);
           } else if (res.ok) {
             // 握手通了但 trace 还是没拿到机房
             stillUnknown++;
+            logLine(`${item.ip}:${item.port} → 仍未识别到机房`);
           } else {
             failed++;
+            logLine(`${item.ip}:${item.port} → 探针失败`);
           }
         } catch (e) {
           if (e instanceof Error && e.message === AGENT_BUSY_ERROR) {
             showToast('扫描进行中，请等扫描结束再识别', 'info');
+            logLine(`${item.ip}:${item.port} → 扫描进行中，已停止识别`);
             break;
           }
           failed++;
+          logLine(`${item.ip}:${item.port} → 探针失败`);
         }
+        bumpDone();
         await sleep(500);
       }
       if (updated > 0) {
@@ -566,6 +586,8 @@ export default function App() {
             onBatchSpeedTest={handleBatchSpeedTest}
             onReidentifyColo={handleReidentifyColo}
             reidentifying={reidentifying}
+            reidentifyProgress={reidentifyProgress}
+            reidentifyLogs={reidentifyLogs}
             scanRunning={scanRunning}
             agentOnline={agentOnline}
             speedPending={speedPending}

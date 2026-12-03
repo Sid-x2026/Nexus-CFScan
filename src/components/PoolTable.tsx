@@ -2,7 +2,7 @@
 // 一张表：IP、机房、延迟、速度、抖动、丢包率、综合评级；每 IP 只有裂变、删除两个操作，
 // 机房为空的行多一个「重新识别」（手动调 /probe 重拿机房）。
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Trash2, Split, Plus, Gauge, ChevronDown, ChevronUp, Pencil, X, Zap, Copy, MapPin,
 } from 'lucide-react';
@@ -33,13 +33,15 @@ interface PoolTableProps {
   /** 重新识别机房：对机房未知的行逐个调 /probe 重拿机房（手动，无重试） */
   onReidentifyColo: (items: PoolItem[]) => void;
   reidentifying: boolean;
+  reidentifyProgress: { done: number; total: number } | null;
+  reidentifyLogs: string[];
   scanRunning: boolean;
   agentOnline: boolean;
   speedPending: Set<string>;
   toast: ToastFn;
 }
 
-type TableSortKey = 'ip' | 'colo' | 'speed' | 'jitter' | 'loss' | 'addedAt';
+type TableSortKey = 'ip' | 'colo' | 'latency' | 'rating' | 'speed' | 'jitter' | 'loss' | 'addedAt';
 type SortDir = 'asc' | 'desc';
 
 export function PoolTable(props: PoolTableProps) {
@@ -49,18 +51,26 @@ export function PoolTable(props: PoolTableProps) {
     checked, onToggleCheck, onToggleCheckAll, onDeleteItems,
     onSaveToLibrary, onFission, onPreciseRetest, preciseRetesting,
     onBatchSpeedTest, onReidentifyColo, reidentifying,
+    reidentifyProgress, reidentifyLogs,
     scanRunning, agentOnline, speedPending, toast,
   } = props;
 
   const [countries, setCountries] = useState<string[]>([]);
-  const [countryOpen, setCountryOpen] = useState(false);
   const [maxLatency, setMaxLatency] = useState('');
   const [minRating, setMinRating] = useState<number | undefined>(undefined);
   const [minSpeed, setMinSpeed] = useState<number | undefined>(undefined);
   const [sortKey, setSortKey] = useState<TableSortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir | null>(null);
+
+  // 重新识别日志面板：新一轮开始自动打开，用户点了 × 就隐藏，直到下一轮开始
+  const [reidentifyLogOpen, setReidentifyLogOpen] = useState(true);
+  useEffect(() => { if (reidentifying) setReidentifyLogOpen(true); }, [reidentifying]);
+  const reidentifyLogBoxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = reidentifyLogBoxRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [reidentifyLogs, reidentifyLogOpen]);
   const [managingLibs, setManagingLibs] = useState(false);
-  const [libOpen, setLibOpen] = useState(false);
   const [newLibName, setNewLibName] = useState('');
   const [saveTargetLib, setSaveTargetLib] = useState('');
   const [renamingLib, setRenamingLib] = useState<string | null>(null);
@@ -110,6 +120,10 @@ export function PoolTable(props: PoolTableProps) {
         }
         case 'colo':
           return (a.colo || '').localeCompare(b.colo || '') * dir;
+        case 'latency':
+          return cmpMissingLast(a.latencyMs, b.latencyMs);
+        case 'rating':
+          return cmpMissingLast(a.rating, b.rating);
         case 'speed':
           return cmpMissingLast(a.speedMbps, b.speedMbps);
         case 'jitter':
@@ -181,6 +195,18 @@ export function PoolTable(props: PoolTableProps) {
     onLibraryChange(n);
   };
 
+  // 「自定库」tab：已在看某个自定库就保持；否则切到第一个自定库；一个都没有就提示
+  const handleCustomLibTab = () => {
+    if (libraryName !== MAIN_POOL_NAME) return;
+    if (customLibs.length === 0) { toast('暂无自定库，去「管理库」新建', 'info'); return; }
+    handleLibraryChange(customLibs[0]);
+  };
+
+  // 地区多选：点一下勾选/取消，全不勾 = 全部
+  const toggleCountry = (c: string) => {
+    setCountries((prev) => (prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]));
+  };
+
   const handleCreateLib = () => {
     const name = newLibName.trim();
     if (!name) { toast('请输入库名', 'error'); return; }
@@ -231,6 +257,38 @@ export function PoolTable(props: PoolTableProps) {
     }
   };
 
+  // 地区 pills（直显，不用下拉）：「全部」重置 + 各地区 checkbox pill，复用 countries 多选语义
+  const regionPills = (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        onClick={() => setCountries([])}
+        className={`rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap transition-colors ${
+          countries.length === 0
+            ? 'bg-ios-blue text-white'
+            : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
+        }`}
+      >
+        全部（{items.length}）
+      </button>
+      {countryGroups.length === 0 && <span className="text-xs text-gray-400">暂无地区</span>}
+      {countryGroups.map((g) => (
+        <label
+          key={g.country}
+          className="flex items-center gap-1.5 rounded-full border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-1 text-sm cursor-pointer select-none"
+        >
+          <input
+            type="checkbox"
+            checked={countries.includes(g.country)}
+            onChange={() => toggleCountry(g.country)}
+            className="w-4 h-4 accent-[#007AFF]"
+          />
+          <span>{g.country}（{g.count}）</span>
+        </label>
+      ))}
+    </div>
+  );
+
   return (
     <section className="ios-card overflow-hidden">
       {/* 库切换 */}
@@ -247,42 +305,17 @@ export function PoolTable(props: PoolTableProps) {
           >
             优选池
           </button>
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setLibOpen((v) => !v)}
-              className={`rounded-full px-3.5 py-1.5 text-sm font-medium whitespace-nowrap transition-colors flex items-center gap-1 ${
-                libraryName !== MAIN_POOL_NAME
-                  ? 'bg-ios-blue text-white'
-                  : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
-              }`}
-            >
-              {libraryName !== MAIN_POOL_NAME ? libraryName : '自定库'}
-              {libOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-            </button>
-            {libOpen && (
-              <div className="absolute left-0 top-full mt-1 z-20 min-w-[180px] rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] shadow-lg py-1">
-                {customLibs.length === 0 && (
-                  <span className="block px-3 py-2 text-xs text-gray-400">暂无自定库，去「管理库」新建</span>
-                )}
-                {customLibs.map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    onClick={() => {
-                      handleLibraryChange(n);
-                      setLibOpen(false);
-                    }}
-                    className={`block w-full text-left px-3 py-2 text-sm ${
-                      n === libraryName ? 'font-medium text-ios-blue' : 'text-gray-700 dark:text-gray-200'
-                    }`}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={handleCustomLibTab}
+            className={`rounded-full px-3.5 py-1.5 text-sm font-medium whitespace-nowrap transition-colors ${
+              libraryName !== MAIN_POOL_NAME
+                ? 'bg-ios-blue text-white'
+                : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
+            }`}
+          >
+            {libraryName !== MAIN_POOL_NAME ? libraryName : '自定库'}
+          </button>
           <button
             type="button"
             className="ios-btn-text"
@@ -291,6 +324,36 @@ export function PoolTable(props: PoolTableProps) {
             {managingLibs ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             管理库
           </button>
+        </div>
+        {/* 直显区（不用下拉）：主库看地区 pills，自定库看库 pills + 该库地区 pills */}
+        <div className="mt-3 space-y-2">
+          {libraryName === MAIN_POOL_NAME ? (
+            regionPills
+          ) : (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                {customLibs.length === 0 ? (
+                  <span className="text-xs text-gray-400">暂无自定库，去「管理库」新建</span>
+                ) : (
+                  customLibs.map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => handleLibraryChange(n)}
+                      className={`rounded-full px-3 py-1 text-sm font-medium whitespace-nowrap transition-colors ${
+                        n === libraryName
+                          ? 'bg-ios-blue text-white'
+                          : 'bg-ios-gray-2 text-gray-600 dark:bg-[#2C2C2E] dark:text-gray-300'
+                      }`}
+                    >
+                      {n}
+                    </button>
+                  ))
+                )}
+              </div>
+              {regionPills}
+            </>
+          )}
         </div>
         <p className="text-xs text-gray-400 mt-2">
           {libraryName === MAIN_POOL_NAME
@@ -371,48 +434,8 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       )}
 
-      {/* 筛选行：地区 + 延迟 + 评级 + 速度 + 最新 */}
+      {/* 筛选行：延迟 + 评级 + 速度 + 最新（地区筛挪到上面 tabs 下方直显） */}
       <div className="px-4 pb-3 flex flex-wrap items-center gap-2 border-t border-black/5 dark:border-white/10 pt-3">
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setCountryOpen((v) => !v)}
-            className="flex items-center gap-1 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2 text-sm"
-          >
-            <span className="text-gray-700 dark:text-gray-200">
-              {countries.length === 0 ? `全部（${items.length}）` : `${countries.join('、')}（${filtered.length}）`}
-            </span>
-            {countryOpen ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
-          </button>
-          {countryOpen && (
-            <div className="absolute left-0 top-full mt-1 z-20 min-w-[180px] rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2 shadow-lg">
-              {countryGroups.length === 0 && <span className="text-xs text-gray-400">暂无地区</span>}
-              {countryGroups.length > 0 && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setCountries([])}
-                    className="flex w-full items-center gap-2 py-1.5 text-sm text-left"
-                  >
-                    <span className={countries.length === 0 ? 'font-medium text-ios-blue' : ''}>全部（{items.length}）</span>
-                  </button>
-                  <div className="max-h-56 overflow-y-auto">
-                    {countryGroups.map((g) => (
-                      <label key={g.country} className="flex items-center gap-2 py-1.5 text-sm cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={countries.includes(g.country)}
-                          onChange={() => setCountries((prev) => (prev.includes(g.country) ? prev.filter((c) => c !== g.country) : [...prev, g.country]))}
-                        />
-                        <span>{g.country}（{g.count}）</span>
-                      </label>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-        </div>
         <label className="text-xs text-gray-500 flex items-center gap-1">
           延迟 ≤
           <input
@@ -513,7 +536,7 @@ export function PoolTable(props: PoolTableProps) {
             disabled={unknownColoItems.length === 0 || reidentifying || scanRunning || !agentOnline}
             title="对当前视图里机房未知的 IP 逐个重新探一次机房（手动，不自动、不重试）"
           >
-            <MapPin className="w-4 h-4" /> {reidentifying ? '识别中…' : `重新识别未知${unknownColoItems.length ? `（${unknownColoItems.length}）` : ''}`}
+            <MapPin className="w-4 h-4" /> {reidentifying && reidentifyProgress ? `识别中 ${reidentifyProgress.done}/${reidentifyProgress.total}` : reidentifying ? '识别中…' : `重新识别未知${unknownColoItems.length ? `（${unknownColoItems.length}）` : ''}`}
           </button>
           <button
             type="button" className="ios-btn-gray"
@@ -547,8 +570,32 @@ export function PoolTable(props: PoolTableProps) {
         </div>
       </div>
 
-      {/* 表格：固定高度滚动区，约 15 行 + 表头，表头滚动时固定 */}
-      <div className="overflow-auto border-t border-black/5 dark:border-white/10 h-[735px]">
+      {/* 重新识别日志：有日志或正在识别时显示，× 关闭后下一轮开始再自动打开 */}
+      {(reidentifyLogs.length > 0 || reidentifying) && reidentifyLogOpen && (
+        <div className="border-t border-black/5 dark:border-white/10">
+          <div className="px-4 py-2 flex items-center gap-2">
+            <span className="font-semibold text-sm flex-1">重新识别日志</span>
+            {reidentifyProgress && (
+              <span className="text-xs text-gray-400">{reidentifyProgress.done}/{reidentifyProgress.total}</span>
+            )}
+            <button type="button" className="ios-btn-text" onClick={() => setReidentifyLogOpen(false)} title="关闭日志">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div ref={reidentifyLogBoxRef} className="h-[180px] overflow-y-auto px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
+            {reidentifyLogs.length === 0 ? (
+              <div className="text-gray-500">正在识别…</div>
+            ) : (
+              reidentifyLogs.map((line, i) => (
+                <div key={i} className="whitespace-pre-wrap break-words text-gray-200">{line}</div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 表格：固定高度滚动区，约 10 行 + 表头，表头滚动时固定 */}
+      <div className="overflow-auto border-t border-black/5 dark:border-white/10 h-[490px]">
         {filtered.length === 0 ? (
           <div className="px-4 py-10 text-center text-sm text-gray-400">
             {items.length === 0
@@ -566,7 +613,9 @@ export function PoolTable(props: PoolTableProps) {
                 <th className="py-1.5 cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('colo')} title="点击按机房排序">
                   机房{sortKey === 'colo' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 text-right">延迟</th>
+                <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('latency')} title="点击按延迟排序">
+                  延迟{sortKey === 'latency' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                </th>
                 <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('speed')} title="点击按速度排序">
                   速度{sortKey === 'speed' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
@@ -576,7 +625,9 @@ export function PoolTable(props: PoolTableProps) {
                 <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('loss')} title="点击按丢包率排序">
                   丢包率{sortKey === 'loss' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
                 </th>
-                <th className="py-1.5 text-right">评级</th>
+                <th className="py-1.5 text-right cursor-pointer select-none hover:text-gray-600 dark:hover:text-gray-200" onClick={() => handleSortClick('rating')} title="点击按评级排序">
+                  评级{sortKey === 'rating' && (sortDir === 'asc' ? ' ▲' : ' ▼')}
+                </th>
                 <th className="py-1.5 pr-4 text-right">操作</th>
               </tr>
             </thead>

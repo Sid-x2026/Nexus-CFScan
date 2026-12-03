@@ -16,8 +16,9 @@ import {
 import { countryOfColo, regionOfColo, REGION_META, getColoText, type RegionId } from '../utils/colo';
 import { thresholdForRegion, loosestThreshold, type V2Settings } from '../utils/settings';
 import {
-  addToBlacklist, clearBlacklist, blacklistCount,
+  addToBlacklist, blacklistCount,
   groupBlacklistByColo, exportBlacklistText, downloadText, removeBlacklistGroups,
+  blacklistGroupKey,
   type BlacklistMap,
 } from '../utils/blacklist';
 import {
@@ -412,7 +413,9 @@ export function Discover(props: DiscoverProps) {
         await startAgentScan(agentBaseUrl, {
           targets,
           threads,
-          latencyLimit: loosest,
+          // 扫描延迟上限只决定 agent 探到哪一步（拨号超上限的不做探针）；进池仍按各地区阈值在前端精确卡。
+          // 取 max 是防止上限设得比地区阈值还低、反把池子卡死。
+          latencyLimit: Math.max(settings.scanLatencyCapMs, loosest),
           probeHost: settings.probeHost.trim(),
           sni: settings.probeHost.trim(),
           source,
@@ -425,6 +428,13 @@ export function Discover(props: DiscoverProps) {
         let lastDone = 0;
         const batchQualified: ScanResult[] = [];
         const batchColo = new Map<string, { colo?: string; country?: string }>();
+        // 本批失败清单（v0.3.1+ agent 返回）：IP → 失败阶段。
+        // probe-failed = TLS 握手失败；not-passed = 没走到探针（拨号失败或延迟/丢包超阈值）。
+        // 前端合并进 map，重复写幂等；旧 agent 不返回 failed 字段时为空。
+        const batchFail = new Map<string, string>();
+        // 任一轮 poll 返回过 failed 字段即为真：用于识别新 agent；旧 agent
+        // 从不返回 failed，批末回落到原来的 plain 未知。
+        let sawFailedList = false;
         // 本批真正完成测量的 IP（裸 IP）。轮询里从 agent 的 attempted 全量
         // 列表累计，批末写黑名单时只对这里面的 IP 写——中途停止时没扫过
         // 的 IP 不会进黑名单，下次还能再扫。
@@ -434,6 +444,8 @@ export function Discover(props: DiscoverProps) {
           since += p.count;
           lastDone = p.done;
           for (const ip of p.attempted ?? []) attemptedSet.add(ip);
+          if (p.failed !== undefined) sawFailedList = true;
+          for (const f of p.failed ?? []) batchFail.set(f.ip, f.stage);
           for (const r of p.results) {
             const sr = toScanResult(r);
             batchColo.set(sr.ip, { colo: sr.colo, country: sr.country });
@@ -472,9 +484,18 @@ export function Discover(props: DiscoverProps) {
             .map((raw) => {
             const bare = raw.split(':')[0];
             const info = batchColo.get(bare);
-            // 在 batchColo 里 = 有机房信息（合格的，或机房过滤掉的；country 是实测国家，
-            // 机房没拿到时为「未知」）；不在 = 延迟/握手没达标、没走到探机房那步，机房未知。
-            return { ip: bare, colo: info?.colo, country: info ? info.country : '未知' };
+            // 分类（v0.3.1）：batchColo 里有记录且有 colo → 原样（真实机房）；
+            // 在 batchColo 里但没 colo → 探针成功但 trace 没拿到机房（no-colo）；
+            // batchFail 里 probe-failed → TLS 握手失败；别的 → 没走到探针；
+            // 两边都不在：新 agent 下理论上到不了，防御记 not-passed；
+            // 旧 agent（没 failed 字段）则不带 status，保持原来行为。
+            if (info?.colo) return { ip: bare, colo: info.colo, country: info.country };
+            if (info) return { ip: bare, country: '未知', status: 'no-colo' as const };
+            const stage = batchFail.get(bare);
+            if (stage === 'probe-failed') return { ip: bare, country: '未知', status: 'probe-failed' as const };
+            if (stage) return { ip: bare, country: '未知', status: 'not-passed' as const };
+            if (sawFailedList) return { ip: bare, country: '未知', status: 'not-passed' as const };
+            return { ip: bare, country: '未知' };
           }),
         );
         onBlacklistChange(nextBl);
@@ -524,16 +545,6 @@ export function Discover(props: DiscoverProps) {
     setScanPaused(next);
   };
 
-  // ---- 黑名单导出 / 清空 ----
-  const handleExportBlacklist = (groupKey?: string) => {
-    const text = exportBlacklistText(blacklist, groupKey);
-    const name = groupKey
-      ? `cfscan-blacklist-${groupKey}-${new Date().toISOString().slice(0, 10)}.txt`
-      : `cfscan-blacklist-${new Date().toISOString().slice(0, 10)}.txt`;
-    downloadText(name, text);
-    toast('黑名单已导出', 'success');
-  };
-
   // ---- 黑名单下拉框：勾选分组后导出 / 清除 ----
   // 下拉框按机房动态列出各 IP 库（没有的地区不显示），单个库没有直接删的 ×；
   // 勾上的库支持导出和清除。清除后这些 IP 就不在黑名单里了，下次扫描会重新扫
@@ -558,7 +569,7 @@ export function Discover(props: DiscoverProps) {
     if (blChecked.size === 0) return;
     const filtered: BlacklistMap = {};
     for (const [ip, entry] of Object.entries(blacklist)) {
-      const k = entry.colo || entry.country || '未知';
+      const k = blacklistGroupKey(entry);
       if (blChecked.has(k)) filtered[ip] = entry;
     }
     const text = exportBlacklistText(filtered);
@@ -861,6 +872,9 @@ export function Discover(props: DiscoverProps) {
                       style={{ width: `${scanProgressPct}%` }}
                     />
                   </div>
+                  <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0 whitespace-nowrap">
+                    已扫 {scanScanned}{scanStats ? `/${scanStats.willScan}` : ''} 个
+                  </span>
                   <span className="text-xs text-gray-500 dark:text-gray-400 shrink-0 w-9 text-right">{scanProgressPct}%</span>
                 </div>
               </>
@@ -893,29 +907,9 @@ export function Discover(props: DiscoverProps) {
 
         {/* 黑名单（放主卡片，不藏进更多） */}
         <div className="mt-4">
-          <div className="flex items-center justify-between mb-2">
-            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5" /> 已扫黑名单（{blCount} 个 IP）
-            </h3>
-            <div className="flex gap-1">
-              <button type="button" className="ios-btn-text" onClick={() => handleExportBlacklist()}>
-                <Download className="w-3.5 h-3.5" /> 导出全部
-              </button>
-              <button
-                type="button" className="ios-btn-text text-ios-red"
-                onClick={() => {
-                  if (window.confirm('确定要清空已扫黑名单吗？清空后这些 IP 下次扫描时会重新扫。')) {
-                    clearBlacklist();
-                    onBlacklistChange({});
-                    setBlChecked(new Set());
-                    toast('黑名单已清空', 'success');
-                  }
-                }}
-              >
-                <Trash2 className="w-3.5 h-3.5" /> 清空
-              </button>
-            </div>
-          </div>
+          <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide flex items-center gap-1.5 mb-2">
+            <ShieldCheck className="w-3.5 h-3.5" /> 已扫黑名单（{blCount} 个 IP）
+          </h3>
           <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口），下次扫描先过滤。点下面按机房管理：</p>
           <button
             type="button"
@@ -1110,6 +1104,21 @@ export function Discover(props: DiscoverProps) {
               </div>
             );
           })}
+          {/* 扫描延迟上限：只决定探针探到哪一步，进池仍按上面各地区延迟 */}
+          <div className="ios-row">
+            <span className="text-sm font-medium shrink-0">扫描延迟上限</span>
+            <span className="text-xs text-gray-400 truncate flex-1">探针门槛（进池仍按各地区延迟）</span>
+            <span className="text-xs text-gray-400 shrink-0">≤</span>
+            <input
+              type="number" min={100} max={3000} value={settings.scanLatencyCapMs}
+              onChange={(e) => onSettingsChange({
+                ...settings,
+                scanLatencyCapMs: Math.min(3000, Math.max(100, parseInt(e.target.value, 10) || 500)),
+              })}
+              className="ios-input-sm w-20 text-center shrink-0"
+            />
+            <span className="text-xs text-gray-400 shrink-0">ms</span>
+          </div>
 
         </div>
       )}

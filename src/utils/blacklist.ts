@@ -7,13 +7,37 @@ import { getColoText } from './colo';
 export const BLACKLIST_KEY = 'CFSCAN_V2_BLACKLIST';
 export const BLACKLIST_META_KEY = 'CFSCAN_V2_BLACKLIST_META';
 
+/** 黑名单条目失败状态（v0.3.1+ 写入）：只在没机房时有意义 */
+export type BlacklistStatus = 'no-colo' | 'probe-failed' | 'not-passed';
+
+/** 失败状态的显示标签 */
+export const BLACKLIST_STATUS_LABELS: Record<BlacklistStatus, string> = {
+  'no-colo': '未知·未定位',
+  'probe-failed': '未知·探针失败',
+  'not-passed': '未知·未通过',
+};
+
 export interface BlacklistEntry {
   /** 机房代码（探针拿到才有） */
   colo?: string;
   /** 国家中文名（探针拿到才有） */
   country?: string;
+  /** 失败状态（v0.3.1+ 才有）：no-colo = 探针成功但 trace 没拿到机房；
+   * probe-failed = TLS 握手失败；not-passed = 没走到探针（拨号失败或延迟/丢包超阈值）。
+   * 只在没机房时有意义；后来补上机房时清掉。旧条目没有这个字段。 */
+  status?: BlacklistStatus;
   /** 首次扫到的时间（ISO） */
   firstSeen: string;
+}
+
+/**
+ * 分组键：有 colo 按机房；没 colo 但有失败状态按状态值本身；
+ * 否则按 country 或「未知」（旧数据没有 status，走这里，保持原样）。
+ */
+export function blacklistGroupKey(entry: BlacklistEntry): string {
+  if (entry.colo) return entry.colo;
+  if (entry.status) return entry.status;
+  return entry.country || '未知';
 }
 
 export type BlacklistMap = Record<string, BlacklistEntry>;
@@ -48,7 +72,7 @@ export function saveBlacklist(map: BlacklistMap): void {
 /** 记入一批 IP（已扫过的），返回新增数量 */
 export function addToBlacklist(
   map: BlacklistMap,
-  ips: { ip: string; colo?: string; country?: string }[],
+  ips: { ip: string; colo?: string; country?: string; status?: BlacklistStatus }[],
 ): { map: BlacklistMap; added: number } {
   const next = { ...map };
   const now = new Date().toISOString();
@@ -56,11 +80,14 @@ export function addToBlacklist(
   for (const item of ips) {
     const existing = next[item.ip];
     if (!existing) {
-      next[item.ip] = { colo: item.colo, country: item.country, firstSeen: now };
+      next[item.ip] = { colo: item.colo, country: item.country, status: item.status, firstSeen: now };
       added++;
     } else if (item.colo && !existing.colo) {
-      // 补机房信息
-      next[item.ip] = { ...existing, colo: item.colo, country: item.country };
+      // 补机房信息；后来拿到机房时把 status 清掉（status 只在没机房时有意义）
+      next[item.ip] = { ...existing, colo: item.colo, country: item.country, status: undefined };
+    } else if (item.status && !existing.status && !existing.colo) {
+      // 补失败状态（旧条目缺 status 时）
+      next[item.ip] = { ...existing, status: item.status };
     }
   }
   return { map: next, added };
@@ -75,8 +102,7 @@ export function clearBlacklist(): void {
 export function removeBlacklistGroup(map: BlacklistMap, key: string): BlacklistMap {
   const next: BlacklistMap = {};
   for (const [ip, entry] of Object.entries(map)) {
-    const k = entry.colo || entry.country || '未知';
-    if (k !== key) next[ip] = entry;
+    if (blacklistGroupKey(entry) !== key) next[ip] = entry;
   }
   return next;
 }
@@ -86,8 +112,7 @@ export function removeBlacklistGroups(map: BlacklistMap, keys: string[]): Blackl
   const keySet = new Set(keys);
   const next: BlacklistMap = {};
   for (const [ip, entry] of Object.entries(map)) {
-    const k = entry.colo || entry.country || '未知';
-    if (!keySet.has(k)) next[ip] = entry;
+    if (!keySet.has(blacklistGroupKey(entry))) next[ip] = entry;
   }
   return next;
 }
@@ -127,30 +152,38 @@ export function groupBlacklistByCountry(map: BlacklistMap): { country: string; i
 /**
  * 按机房分组（显示和导出都走这个）：
  * - 有 colo 的按机房代码分（如 SIN、LAX），同国家的几个机房不再并在一起；
- * - 没 colo 的都归「未知」：合格了但 trace 没拿到机房的，和延迟/握手没达标、
- *   根本没走到探机房那步的，都在这里（2026-12-02 起前端不再写「未达标」）。
- * key 是分组键（机房代码，或「未知」）；label 是显示文字
- * （机房组如「SIN 新加坡」，「未知」组 label 就是它本身）。
+ * - 没 colo 的按失败状态分（v0.3.1+）：no-colo「未知·未定位」（探针成功但 trace
+ *   没拿到机房）、probe-failed「未知·探针失败」（TLS 握手失败）、not-passed
+ *   「未知·未通过」（没走到探针：拨号失败或延迟/丢包超阈值）；
+ * - 没 colo 也没状态的旧条目仍归「未知」（2026-12-02 起前端不再写「未达标」）。
+ * key 是分组键（机房代码、状态值，或「未知」）；label 是显示文字
+ * （机房组如「SIN 新加坡」，状态组如「未知·未定位」，「未知」组 label 就是它本身）。
  * 旧数据里残留的「未达标」仍当普通分组显示、排最后，不用特殊处理。
  */
 export function groupBlacklistByColo(map: BlacklistMap): { key: string; label: string; ips: string[] }[] {
   const groups = new Map<string, string[]>();
   for (const [ip, entry] of Object.entries(map)) {
-    const key = entry.colo || entry.country || '未知';
+    const key = blacklistGroupKey(entry);
     const list = groups.get(key) ?? [];
     list.push(ip);
     groups.set(key, list);
   }
   const out = Array.from(groups.entries()).map(([key, ips]) => {
     let label = key;
-    if (key !== '未知' && key !== '未达标') {
+    if (key in BLACKLIST_STATUS_LABELS) {
+      label = BLACKLIST_STATUS_LABELS[key as BlacklistStatus];
+    } else if (key !== '未知' && key !== '未达标') {
       const name = getColoText(key);
       label = name && name !== key ? `${key} ${name}` : key;
     }
     return { key, label, ips: ips.sort() };
   });
-  // 「未知」「未达标」都排最后（「未达标」在「未知」之后），其余按数量降序
-  const tailRank = (k: string) => (k === '未达标' ? 2 : k === '未知' ? 1 : 0);
+  // 三个状态组跟「未知」同级排最后（「未达标」仍在它们之后），其余按数量降序
+  const tailRank = (k: string) => {
+    if (k === '未达标') return 2;
+    if (k === '未知' || k in BLACKLIST_STATUS_LABELS) return 1;
+    return 0;
+  };
   out.sort((a, b) => {
     const ra = tailRank(a.key);
     const rb = tailRank(b.key);
@@ -170,7 +203,7 @@ export function exportBlacklistText(map: BlacklistMap, onlyKey?: string): string
   lines.push('');
   for (const g of groups) {
     lines.push(`# ${g.label}（${g.ips.length} 个）`);
-    for (const ip of g.ips) lines.push(ip);
+    for (const ip of g.ips) lines.push(`${ip} # ${g.label}`);
     lines.push('');
   }
   return lines.join('\n');

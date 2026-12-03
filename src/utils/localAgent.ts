@@ -67,6 +67,13 @@ export interface AgentResult {
     sourceLabel?: string;
 }
 
+/** 失败清单里的一条（v0.3.1+ agent 返回）：丢弃的 IP 及其失败阶段 */
+export interface AgentFailedEntry {
+    ip: string;
+    /** probe-failed = TLS 握手失败；not-passed = 没走到探针（拨号失败或延迟/丢包超阈值） */
+    stage: 'probe-failed' | 'not-passed';
+}
+
 export interface AgentProgress {
     ok: boolean;
     taskId: string | null;
@@ -82,6 +89,10 @@ export interface AgentProgress {
     // 真正完成测量的裸 IP（全量累计返回；前端用最新一份过滤本批，
     // 只把扫过的 IP 记进黑名单，中途停止时没扫过的不会被误记）。
     attempted?: string[];
+    // 失败清单（全量累计返回；v0.3.1+ 才有）：握手失败 probe-failed，
+    // 没走到探针那步（拨号失败或延迟/丢包超阈值）not-passed。
+    // 旧 agent 不返回该字段，前端回落到原来的 plain 未知。
+    failed?: AgentFailedEntry[];
     startedAt: number;
     finishedAt: number;
     rateLimited?: boolean;
