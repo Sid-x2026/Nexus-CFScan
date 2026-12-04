@@ -474,13 +474,8 @@ export default function App() {
           if (retestStopRef.current) { stopped = true; break; }
           attempted++;
           setRetestProgress({ done: attempted, total, round });
-          // 每 100 个停 20 秒（SHU 2026-12-03）：给 CF 喘口气；最后一条不用等；
-          // 间隔里点了停止/扫描开始/代理断开，下一轮循环头的检查会接住并停下
-          if (attempted % 100 === 0 && attempted < total) {
-            logLine(`已测 ${attempted} 个，间隔 20 秒…`);
-            await sleepGap(20000, retestPausedRef, retestStopRef, true);
-          }
-          await sleep(500);
+          // 纯 TCP 拨号，不发 HTTP/TLS 请求，不触发 CF 限流，不用长停（SHU 2026-12-04）
+          await sleep(50);
         }
         if (stopped) break;
         await saveNow();
@@ -600,12 +595,8 @@ export default function App() {
         if (singleStopRef.current) { stopped = true; break; }
         attempted++;
         setSingleProgress({ done: attempted, total });
-        // 每 100 个停 20 秒（和延迟测试一个做法）；最后一条不用等
-        if (attempted % 100 === 0 && attempted < total) {
-          logLine(`已测 ${attempted} 个，间隔 20 秒…`);
-          await sleepGap(20000, singlePausedRef, singleStopRef, true);
-        }
-        await sleep(300);
+        // 纯 TCP 拨号，不发 HTTP/TLS 请求，不触发 CF 限流，不用长停（SHU 2026-12-04）
+        await sleep(50);
       }
       await saveNow();
       logLine(

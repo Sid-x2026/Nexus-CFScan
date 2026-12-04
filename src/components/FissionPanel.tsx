@@ -63,7 +63,7 @@ export function FissionPanel({ checked, onClose, onCreated, toast }: FissionPane
   const [source, setSource] = useState<'checked' | 'custom'>(checked.size > 0 ? 'checked' : 'custom');
   const [customText, setCustomText] = useState('');
   const [prefix, setPrefix] = useState('裂变');
-  const [mode, setMode] = useState<'one' | 'all'>('one');
+  const [mode, setMode] = useState<'one' | 'all' | 'round'>('one');
   const [subName, setSubName] = useState('');
   const [nativeNodes, setNativeNodes] = useState<NativeNode[]>(() => loadNativeNodes());
   const [selectedNativeIds, setSelectedNativeIds] = useState<Set<string>>(
@@ -138,6 +138,10 @@ export function FissionPanel({ checked, onClose, onCreated, toast }: FissionPane
     const argoCount = templates.length;
     if (mode === 'all' && argoCount * addrs.length > MAX_FISSION_LINKS) {
       toast(`裂变后会超过 ${MAX_FISSION_LINKS} 条节点，请减少地址或改用「每协议 1 个 IP」`, 'error');
+      return;
+    }
+    if (mode === 'round' && Math.max(addrs.length, argoCount) > MAX_FISSION_LINKS) {
+      toast(`裂变后会超过 ${MAX_FISSION_LINKS} 条节点，请减少地址`, 'error');
       return;
     }
     setGenerating(true);
@@ -307,8 +311,9 @@ export function FissionPanel({ checked, onClose, onCreated, toast }: FissionPane
             <div className="ios-segmented">
               <button type="button" aria-pressed={mode === 'one'} onClick={() => setMode('one')}>每协议 1 个 IP</button>
               <button type="button" aria-pressed={mode === 'all'} onClick={() => setMode('all')}>每协议全部 IP</button>
+              <button type="button" aria-pressed={mode === 'round'} onClick={() => setMode('round')}>轮流分配</button>
             </div>
-            <span className="text-xs text-gray-400">全部模式上限 200 条节点</span>
+            <span className="text-xs text-gray-400">{mode === 'round' ? '轮流：每个 IP 只出一条节点，协议按顺序轮流；上限 200 条' : '全部模式上限 200 条节点'}</span>
           </div>
           <div className="flex items-center gap-3">
             <span className="text-sm w-16 shrink-0">前缀</span>

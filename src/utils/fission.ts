@@ -146,11 +146,12 @@ export interface FissionResult {
  * 裂变一批原生链接。
  * mode 'one'：每条隧道协议按延迟顺序配 1 个不同 IP，IP 不够的协议保留原生地址；
  * mode 'all'：每条隧道协议 × 全部优选地址（与面板 merged 相同）。
+ * mode 'round'：轮流：每个 IP 只出一条节点，按延迟顺序轮流配协议（第 1 个 IP → 第 1 条模板，第 2 个 IP → 第 2 条模板…）；IP 数 = 节点数。
  */
 export function fissionLinks(
     nativeLinks: string[],
     addrs: FissionAddr[],
-    mode: 'one' | 'all',
+    mode: 'one' | 'all' | 'round',
     namePrefix?: string,
 ): FissionResult {
     const links: string[] = [];
@@ -173,6 +174,22 @@ export function fissionLinks(
                 const f = fissionLink(link, a.addr, namePrefix, a.region);
                 if (f) fissioned.push(f);
             }
+        }
+    } else if (mode === 'round') {
+        // 轮流：每个 IP 只出一条节点，按延迟顺序轮流配协议
+        // （第 1 个 IP → 第 1 条模板，第 2 个 IP → 第 2 条模板，第 3 个 IP → 第 1 条模板…）
+        // IP 数 = 节点数；模板多于 IP 时，没分到 IP 的模板保留原生地址
+        if (argoLinks.length > 0) {
+            const used = new Set<number>();
+            addrs.forEach((a, i) => {
+                const tplIdx = i % argoLinks.length;
+                used.add(tplIdx);
+                const f = fissionLink(argoLinks[tplIdx], a.addr, namePrefix, a.region);
+                if (f) fissioned.push(f);
+            });
+            argoLinks.forEach((link, i) => {
+                if (!used.has(i)) fissioned.push(link);
+            });
         }
     } else {
         argoLinks.forEach((link, i) => {
