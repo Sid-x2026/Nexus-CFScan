@@ -929,7 +929,7 @@ export function Discover(props: DiscoverProps) {
             <ShieldCheck className="w-3.5 h-3.5" /> 已扫黑名单（{blCount} 个 IP）
           </h3>
           <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口）。默认全选、全过滤；取消勾选的组不进过滤，下次扫可以重新扫，重扫后按 IP 去重更新。点下面按机房管理：</p>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-4">
             <button
               type="button"
               onClick={() => setBlOpen((v) => !v)}
@@ -938,26 +938,30 @@ export function Discover(props: DiscoverProps) {
               <span className="text-gray-700 dark:text-gray-200 whitespace-nowrap">按机房管理（{blGroups.length} 个库）{blChecked.size > 0 ? ` · 已选 ${blChecked.size} 个` : ''}</span>
               {blOpen ? <ChevronUp className="w-4 h-4 text-gray-400 shrink-0" /> : <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />}
             </button>
-            <span className="text-sm shrink-0">探针域名</span>
-            <input
-              type="text" value={settings.probeHost}
-              onChange={(e) => onSettingsChange({ ...settings, probeHost: e.target.value })}
-              placeholder="如 jpagxr.sidns.xyz"
-              className="ios-input-sm w-64 shrink-0"
-              title="握手用的 SNI 域名：扫描、定位、延迟、测速都用它握手。换节点、换域名时改这里"
-            />
-            <span className="text-sm shrink-0" title="探针门槛（进池仍按各地区延迟）">扫描延迟上限</span>
-            <span className="text-xs text-gray-400 shrink-0">≤</span>
-            <input
-              type="number" min={100} max={3000} value={settings.scanLatencyCapMs}
-              onChange={(e) => onSettingsChange({
-                ...settings,
-                scanLatencyCapMs: Math.min(3000, Math.max(100, parseInt(e.target.value, 10) || 500)),
-              })}
-              className="ios-input-sm w-20 text-center shrink-0"
-              title="探针门槛（进池仍按各地区延迟）"
-            />
-            <span className="text-xs text-gray-400 shrink-0">ms</span>
+            <span className="flex items-center gap-2 shrink-0">
+              <span className="text-sm shrink-0">探针域名</span>
+              <input
+                type="text" value={settings.probeHost}
+                onChange={(e) => onSettingsChange({ ...settings, probeHost: e.target.value })}
+                placeholder="如 jpagxr.sidns.xyz"
+                className="ios-input-sm w-40 shrink-0"
+                title="握手用的 SNI 域名：扫描、定位、延迟、测速都用它握手。换节点、换域名时改这里"
+              />
+            </span>
+            <span className="flex items-center gap-1.5 shrink-0">
+              <span className="text-sm shrink-0" title="探针门槛（进池仍按各地区延迟）">扫描延迟上限</span>
+              <span className="text-xs text-gray-400 shrink-0">≤</span>
+              <input
+                type="number" min={100} max={3000} value={settings.scanLatencyCapMs}
+                onChange={(e) => onSettingsChange({
+                  ...settings,
+                  scanLatencyCapMs: Math.min(3000, Math.max(100, parseInt(e.target.value, 10) || 500)),
+                })}
+                className="ios-input-sm w-20 text-center shrink-0"
+                title="探针门槛（进池仍按各地区延迟）"
+              />
+              <span className="text-xs text-gray-400 shrink-0">ms</span>
+            </span>
           </div>
           {blOpen && (
             <div className="mt-2 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2">

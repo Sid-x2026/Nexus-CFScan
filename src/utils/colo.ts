@@ -213,7 +213,7 @@ export const REGION_META: Record<Exclude<RegionId, 'other'>, {
   /** 该地区默认机房 */
   defaultColos: string[];
 }> = {
-  asia: { id: 'asia', label: '亚洲', defaultLatency: 180, defaultColos: ['HKG', 'NRT', 'SIN', 'ICN', 'TPE'] },
+  asia: { id: 'asia', label: '亚洲', defaultLatency: 180, defaultColos: ['HKG', 'NRT', 'HND', 'KIX', 'ITM', 'NGO', 'OSA', 'TYO', 'FUK', 'CTS', 'OKA', 'SIN', 'ICN', 'TPE'] },
   us: { id: 'us', label: '美国', defaultLatency: 250, defaultColos: ['LAX'] },
   eu: { id: 'eu', label: '欧洲', defaultLatency: 300, defaultColos: [] },
 };

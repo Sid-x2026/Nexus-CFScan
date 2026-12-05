@@ -663,13 +663,13 @@ export function PoolTable(props: PoolTableProps) {
           >
             <MapPin className="w-4 h-4" /> {reidentifying && reidentifyProgress ? `定位中 ${reidentifyProgress.done}/${reidentifyProgress.total}` : reidentifying ? '定位中…' : '机房定位'}
           </button>
-          <span className="flex items-center gap-1 text-sm text-gray-500" title="探针域名：握手用的 SNI 域名，定位、延迟、测速都用它握手。换节点、换域名时改这里">
+          <span className="flex items-center gap-2 shrink-0 ml-2 text-sm" title="探针域名：握手用的 SNI 域名，定位、延迟、测速都用它握手。换节点、换域名时改这里">
             探针域名
             <input
               type="text" value={probeHost}
               onChange={(e) => onProbeHostChange(e.target.value)}
               placeholder="如 jpagxr.sidns.xyz"
-              className="ios-input-sm w-44"
+              className="ios-input-sm w-40 shrink-0"
               title="探针域名：握手用的 SNI 域名，定位、延迟、测速都用它握手。换节点、换域名时改这里"
             />
           </span>
