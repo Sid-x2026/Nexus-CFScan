@@ -953,8 +953,8 @@ const stopSingle = () => {
             onFission={() => setFissionOpen(true)}
             latencyRounds={settings.latencyRounds}
             onLatencyRoundsChange={(n) => handleSettingsChange({ ...settings, latencyRounds: n })}
-            customProbeUrl={settings.customProbeUrl}
-            onCustomProbeUrlChange={(url) => handleSettingsChange({ ...settings, customProbeUrl: url })}
+            probeHost={settings.probeHost}
+            onProbeHostChange={(host) => handleSettingsChange({ ...settings, probeHost: host })}
             onSingleLatency={handleSingleLatency}
             singleTesting={singleTesting}
             singleProgress={singleProgress}

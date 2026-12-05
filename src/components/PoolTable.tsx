@@ -39,9 +39,9 @@ interface PoolTableProps {
   /** 延迟测试轮数：1–5 轮，默认 3 */
   latencyRounds: number;
   onLatencyRoundsChange: (n: number) => void;
-  /** 自定义探针（agent）地址：填了就用它测，留空用本机 agent（SHU 2026-12-05） */
-  customProbeUrl: string;
-  onCustomProbeUrlChange: (url: string) => void;
+  /** 探针域名（SNI）：扫描、定位、延迟、测速握手都用它（SHU 2026-12-05：自定义探针不要了，改放域名） */
+  probeHost: string;
+  onProbeHostChange: (host: string) => void;
   onBatchSpeedTest: () => void;
   speedProgress: { done: number; total: number } | null;
   speedPaused: boolean;
@@ -135,7 +135,7 @@ export function PoolTable(props: PoolTableProps) {
     onSaveToLibrary, onFission,
     onSingleLatency, singleTesting, singleProgress, singlePaused, onSinglePauseToggle, onSingleStop,
     latencyRounds, onLatencyRoundsChange,
-    customProbeUrl, onCustomProbeUrlChange,
+    probeHost, onProbeHostChange,
     onBatchSpeedTest, speedProgress, speedPaused, onSpeedPauseToggle, onSpeedStop,
     onReidentifyColo, reidentifying,
     reidentifyProgress, reidentifyPaused, onReidentifyPauseToggle, onReidentifyStop,
@@ -655,16 +655,6 @@ export function PoolTable(props: PoolTableProps) {
           >
             <Zap className="w-4 h-4" /> {speedPending.size > 0 ? '测试中…' : '速度测试'}
           </button>
-          <span className="flex items-center gap-1 text-sm text-gray-500" title="自定义探针：填一个 agent 地址，定位、延迟、测速都走它；留空用本机 agent。扫美国填美国 VPS 的探针">
-            探针
-            <input
-              type="text" value={customProbeUrl}
-              onChange={(e) => onCustomProbeUrlChange(e.target.value)}
-              placeholder="留空用本地"
-              className="ios-input-sm w-44"
-              title="自定义探针：填一个 agent 地址，定位、延迟、测速都走它；留空用本机 agent。VPS 上的 agent 只监听本机，要先用 SSH 转发到你电脑上的端口再填"
-            />
-          </span>
           <button
             type="button" className="ios-btn-gray"
             onClick={handleReidentifyUnknown}
@@ -673,6 +663,16 @@ export function PoolTable(props: PoolTableProps) {
           >
             <MapPin className="w-4 h-4" /> {reidentifying && reidentifyProgress ? `定位中 ${reidentifyProgress.done}/${reidentifyProgress.total}` : reidentifying ? '定位中…' : '机房定位'}
           </button>
+          <span className="flex items-center gap-1 text-sm text-gray-500" title="探针域名：握手用的 SNI 域名，定位、延迟、测速都用它握手。换节点、换域名时改这里">
+            探针域名
+            <input
+              type="text" value={probeHost}
+              onChange={(e) => onProbeHostChange(e.target.value)}
+              placeholder="如 jpagxr.sidns.xyz"
+              className="ios-input-sm w-44"
+              title="探针域名：握手用的 SNI 域名，定位、延迟、测速都用它握手。换节点、换域名时改这里"
+            />
+          </span>
         </div>
       </div>
 

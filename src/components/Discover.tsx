@@ -938,14 +938,26 @@ export function Discover(props: DiscoverProps) {
               <span className="text-gray-700 dark:text-gray-200 whitespace-nowrap">按机房管理（{blGroups.length} 个库）{blChecked.size > 0 ? ` · 已选 ${blChecked.size} 个` : ''}</span>
               {blOpen ? <ChevronUp className="w-4 h-4 text-gray-400 shrink-0" /> : <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />}
             </button>
-            <span className="text-sm shrink-0">自定义探针</span>
+            <span className="text-sm shrink-0">探针域名</span>
             <input
-              type="text" value={settings.customProbeUrl}
-              onChange={(e) => onSettingsChange({ ...settings, customProbeUrl: e.target.value })}
-              placeholder="如 http://127.0.0.1:13336，留空用本地"
-              className="ios-input-sm flex-1 min-w-0"
-              title="填一个 agent 地址，扫描、定位、延迟、测速都走它；留空自动用本机 agent。VPS 上的 agent 只监听本机，要先用 SSH 转发到你电脑上的端口再填"
+              type="text" value={settings.probeHost}
+              onChange={(e) => onSettingsChange({ ...settings, probeHost: e.target.value })}
+              placeholder="如 jpagxr.sidns.xyz"
+              className="ios-input-sm w-64 shrink-0"
+              title="握手用的 SNI 域名：扫描、定位、延迟、测速都用它握手。换节点、换域名时改这里"
             />
+            <span className="text-sm shrink-0" title="探针门槛（进池仍按各地区延迟）">扫描延迟上限</span>
+            <span className="text-xs text-gray-400 shrink-0">≤</span>
+            <input
+              type="number" min={100} max={3000} value={settings.scanLatencyCapMs}
+              onChange={(e) => onSettingsChange({
+                ...settings,
+                scanLatencyCapMs: Math.min(3000, Math.max(100, parseInt(e.target.value, 10) || 500)),
+              })}
+              className="ios-input-sm w-20 text-center shrink-0"
+              title="探针门槛（进池仍按各地区延迟）"
+            />
+            <span className="text-xs text-gray-400 shrink-0">ms</span>
           </div>
           {blOpen && (
             <div className="mt-2 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2">
@@ -1054,20 +1066,6 @@ export function Discover(props: DiscoverProps) {
               />
             </div>
           </div>
-          {/* 探针域名 */}
-          <div className="ios-row flex-wrap">
-            <div className="flex items-center gap-2 flex-1 min-w-[220px]">
-              <span className="text-sm shrink-0">探针域名</span>
-              <input
-                type="text" value={settings.probeHost}
-                onChange={(e) => onSettingsChange({ ...settings, probeHost: e.target.value })}
-                placeholder="如 jpagxr.sidns.xyz"
-                className="ios-input-sm flex-1 min-w-0"
-              />
-            </div>
-          </div>
-          <p className="px-4 pb-3 text-xs text-gray-400">全局设置：首轮探针用它当 SNI 握手，换节点、换域名时改这里。</p>
-
           {/* 机房与延迟上限（按地区，合在一起） */}
           <div className="px-4 pt-3 pb-1 flex items-center justify-between">
             <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">机房与延迟上限（按地区）</h3>
@@ -1131,22 +1129,6 @@ export function Discover(props: DiscoverProps) {
               </div>
             );
           })}
-          {/* 扫描延迟上限：只决定探针探到哪一步，进池仍按上面各地区延迟 */}
-          <div className="ios-row">
-            <span className="text-sm font-medium shrink-0">扫描延迟上限</span>
-            <span className="text-xs text-gray-400 truncate flex-1">探针门槛（进池仍按各地区延迟）</span>
-            <span className="text-xs text-gray-400 shrink-0">≤</span>
-            <input
-              type="number" min={100} max={3000} value={settings.scanLatencyCapMs}
-              onChange={(e) => onSettingsChange({
-                ...settings,
-                scanLatencyCapMs: Math.min(3000, Math.max(100, parseInt(e.target.value, 10) || 500)),
-              })}
-              className="ios-input-sm w-20 text-center shrink-0"
-            />
-            <span className="text-xs text-gray-400 shrink-0">ms</span>
-          </div>
-
         </div>
     </section>
   );
