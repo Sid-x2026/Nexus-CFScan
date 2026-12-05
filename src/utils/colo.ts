@@ -214,8 +214,8 @@ export const REGION_META: Record<Exclude<RegionId, 'other'>, {
   defaultColos: string[];
 }> = {
   asia: { id: 'asia', label: '亚洲', defaultLatency: 180, defaultColos: ['HKG', 'NRT', 'SIN', 'ICN', 'TPE'] },
-  us: { id: 'us', label: '美国', defaultLatency: 250, defaultColos: ['LAX', 'SFO'] },
-  eu: { id: 'eu', label: '欧洲', defaultLatency: 300, defaultColos: ['FRA', 'LHR', 'AMS', 'CDG', 'MAD'] },
+  us: { id: 'us', label: '美国', defaultLatency: 250, defaultColos: ['LAX'] },
+  eu: { id: 'eu', label: '欧洲', defaultLatency: 300, defaultColos: [] },
 };
 
 /** 机房 → 地区（按 Cloudflare 官方 colo 归属） */

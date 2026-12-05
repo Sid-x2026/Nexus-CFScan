@@ -104,10 +104,9 @@ export function Discover(props: DiscoverProps) {
   const [countPreset, setCountPreset] = useState<number | 'full'>(500);
   const [countCustom, setCountCustom] = useState('');
   const [threads, setThreads] = useState(settings.defaultThreads);
-  const [portMode, setPortMode] = useState<'random' | number>('random');
-  const [colos, setColos] = useState<string[]>(Object.values(COLO_ORDER).flat());
+  const [portMode, setPortMode] = useState<'random' | number>(443);
+  const [colos, setColos] = useState<string[]>(() => Object.values(REGION_META).flatMap((r) => r.defaultColos));
   const [expandedRegion, setExpandedRegion] = useState<RegionId | null>(null);
-  const [moreOpen, setMoreOpen] = useState(false);
 
   // 段库
   const [cfSegments, setCfSegments] = useState<CidrSegment[]>([]);
@@ -350,8 +349,7 @@ export function Discover(props: DiscoverProps) {
       return;
     }
     if (!settings.probeHost.trim()) {
-      toast('请先在「更多」里填写探针域名', 'error');
-      setMoreOpen(true);
+      toast('请先填写探针域名', 'error');
       return;
     }
     setZeroResult(null);
@@ -716,16 +714,9 @@ export function Discover(props: DiscoverProps) {
               </>
             )}
           </button>
-          <button
-            type="button"
-            className="ios-btn-text"
-            onClick={() => setMoreOpen(!moreOpen)}
-          >
-            更多 {moreOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-          </button>
         </div>
 
-        {/* IP 段库（段选择放主卡片，不藏进更多） */}
+        {/* IP 段库 */}
         {(source === 'cf' || source === 'cm') && (
           <div className="mt-4">
             <div className="flex items-center justify-between mb-2">
@@ -932,20 +923,30 @@ export function Discover(props: DiscoverProps) {
           <ScanLogPanel agentBaseUrl={agentBaseUrl} active={scanRunning} embedded />
         )}
 
-        {/* 黑名单（放主卡片，不藏进更多） */}
+        {/* 黑名单 */}
         <div className="mt-4">
           <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide flex items-center gap-1.5 mb-2">
             <ShieldCheck className="w-3.5 h-3.5" /> 已扫黑名单（{blCount} 个 IP）
           </h3>
           <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口）。默认全选、全过滤；取消勾选的组不进过滤，下次扫可以重新扫，重扫后按 IP 去重更新。点下面按机房管理：</p>
-          <button
-            type="button"
-            onClick={() => setBlOpen((v) => !v)}
-            className="flex w-full items-center justify-between rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2 text-sm"
-          >
-            <span className="text-gray-700 dark:text-gray-200">按机房管理（{blGroups.length} 个库）{blChecked.size > 0 ? ` · 已选 ${blChecked.size} 个` : ''}</span>
-            {blOpen ? <ChevronUp className="w-4 h-4 text-gray-400" /> : <ChevronDown className="w-4 h-4 text-gray-400" />}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setBlOpen((v) => !v)}
+              className="flex shrink-0 items-center justify-between gap-2 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2 text-sm"
+            >
+              <span className="text-gray-700 dark:text-gray-200 whitespace-nowrap">按机房管理（{blGroups.length} 个库）{blChecked.size > 0 ? ` · 已选 ${blChecked.size} 个` : ''}</span>
+              {blOpen ? <ChevronUp className="w-4 h-4 text-gray-400 shrink-0" /> : <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />}
+            </button>
+            <span className="text-sm shrink-0">自定义探针</span>
+            <input
+              type="text" value={settings.customProbeUrl}
+              onChange={(e) => onSettingsChange({ ...settings, customProbeUrl: e.target.value })}
+              placeholder="如 http://127.0.0.1:13336，留空用本地"
+              className="ios-input-sm flex-1 min-w-0"
+              title="填一个 agent 地址，扫描、定位、延迟、测速都走它；留空自动用本机 agent。VPS 上的 agent 只监听本机，要先用 SSH 转发到你电脑上的端口再填"
+            />
+          </div>
           {blOpen && (
             <div className="mt-2 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2">
               {blGroups.length === 0 && <span className="text-xs text-gray-400">暂无黑名单记录</span>}
@@ -1013,22 +1014,22 @@ export function Discover(props: DiscoverProps) {
         )}
       </div>
 
-      {/* 更多：高级设置 */}
-      {moreOpen && (
-        <div className="ios-card overflow-hidden">
+      {/* 扫描设置（SHU 2026-12-05：更多不要了，设置常显不隐藏） */}
+      <div className="ios-card overflow-hidden">
           <div className="px-4 pt-4 pb-2">
-            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">高级设置</h3>
+            <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide">扫描设置</h3>
           </div>
 
-          {/* 线程数 + 批间隔（一排两个） */}
+          {/* 端口 + 批间隔 + 线程数（一排三个，SHU 2026-12-05） */}
           <div className="ios-row flex-wrap">
-            <div className="flex items-center gap-2 flex-1 min-w-[220px]">
-              <span className="text-sm shrink-0">线程数</span>
-              <input
-                type="number" min={1} max={100} value={threads}
-                onChange={(e) => setThreads(Math.max(1, Math.min(100, parseInt(e.target.value, 10) || 32)))}
-                className="ios-input-sm w-20 text-center"
-              />
+            <div className="flex items-center gap-2 flex-1 min-w-[380px]">
+              <span className="text-sm shrink-0">端口</span>
+              <div className="ios-segmented">
+                <button type="button" aria-pressed={portMode === 'random'} onClick={() => setPortMode('random')}>随机</button>
+                {CF_PORTS.map((p) => (
+                  <button key={p} type="button" aria-pressed={portMode === p} onClick={() => setPortMode(p)}>{p}</button>
+                ))}
+              </div>
             </div>
             <div className="flex items-center gap-2 flex-1 min-w-[220px]">
               <span className="text-sm shrink-0">批间隔</span>
@@ -1044,18 +1045,17 @@ export function Discover(props: DiscoverProps) {
                 ))}
               </div>
             </div>
-          </div>
-          {/* 端口 + 探针域名（一排两个） */}
-          <div className="ios-row flex-wrap">
-            <div className="flex items-center gap-2 flex-1 min-w-[380px]">
-              <span className="text-sm shrink-0">端口</span>
-              <div className="ios-segmented">
-                <button type="button" aria-pressed={portMode === 'random'} onClick={() => setPortMode('random')}>随机</button>
-                {CF_PORTS.map((p) => (
-                  <button key={p} type="button" aria-pressed={portMode === p} onClick={() => setPortMode(p)}>{p}</button>
-                ))}
-              </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-sm shrink-0">线程数</span>
+              <input
+                type="number" min={1} max={100} value={threads}
+                onChange={(e) => setThreads(Math.max(1, Math.min(100, parseInt(e.target.value, 10) || 32)))}
+                className="ios-input-sm w-20 text-center"
+              />
             </div>
+          </div>
+          {/* 探针域名 */}
+          <div className="ios-row flex-wrap">
             <div className="flex items-center gap-2 flex-1 min-w-[220px]">
               <span className="text-sm shrink-0">探针域名</span>
               <input
@@ -1067,20 +1067,6 @@ export function Discover(props: DiscoverProps) {
             </div>
           </div>
           <p className="px-4 pb-3 text-xs text-gray-400">全局设置：首轮探针用它当 SNI 握手，换节点、换域名时改这里。</p>
-          {/* 自定义探针（SHU 2026-12-05）：填一个 agent 地址就用它测，留空用本机 agent；扫美国填美国 VPS 的探针，扫日本填本地/日本的 */}
-          <div className="ios-row flex-wrap">
-            <div className="flex items-center gap-2 flex-1 min-w-[380px]">
-              <span className="text-sm shrink-0">自定义探针</span>
-              <input
-                type="text" value={settings.customProbeUrl}
-                onChange={(e) => onSettingsChange({ ...settings, customProbeUrl: e.target.value })}
-                placeholder="如 http://127.0.0.1:13336，留空用本地"
-                className="ios-input-sm flex-1 min-w-0"
-                title="填一个 agent 地址，扫描、定位、延迟、测速都走它；留空自动用本机 agent"
-              />
-            </div>
-          </div>
-          <p className="px-4 pb-3 text-xs text-gray-400">自定义探针：填了就用这个 agent 测（扫描、定位、延迟、测速都走它），比如扫美国填美国 VPS 的探针；留空自动用本机 agent。VPS 上的 agent 只监听本机，要先用 SSH 转发到你电脑上的端口再填。</p>
 
           {/* 机房与延迟上限（按地区，合在一起） */}
           <div className="px-4 pt-3 pb-1 flex items-center justify-between">
@@ -1162,7 +1148,6 @@ export function Discover(props: DiscoverProps) {
           </div>
 
         </div>
-      )}
     </section>
   );
 }
