@@ -81,6 +81,49 @@ const RATING_FILTERS: { label: string; min: number | undefined; max: number | un
   { label: 'C', min: 1, max: 75 },
 ];
 
+// 手动排序用的比较器（SHU 2026-12-05：点表头时对当前视图排一次，排好就固定住）。
+// 缺失值（没测过速、抖动/丢包率为空）无论升序降序都排最后面。
+function comparePoolItems(a: PoolItem, b: PoolItem, key: TableSortKey, dir: SortDir): number {
+  const d = dir === 'asc' ? 1 : -1;
+  const cmpMissingLast = (x: number | undefined, y: number | undefined) => {
+    if (x === undefined && y === undefined) return 0;
+    if (x === undefined) return 1;
+    if (y === undefined) return -1;
+    return (x - y) * d;
+  };
+  const cmpIp = (x: string, y: string) => {
+    const px = x.split('.').map((v) => parseInt(v, 10) || 0);
+    const py = y.split('.').map((v) => parseInt(v, 10) || 0);
+    for (let i = 0; i < Math.max(px.length, py.length); i++) {
+      const diff = (px[i] ?? 0) - (py[i] ?? 0);
+      if (diff !== 0) return diff;
+    }
+    return 0;
+  };
+  switch (key) {
+    case 'ip': {
+      const diff = cmpIp(a.ip, b.ip);
+      return diff !== 0 ? diff * d : (a.port - b.port) * d;
+    }
+    case 'colo':
+      return (a.colo || '').localeCompare(b.colo || '') * d;
+    case 'port':
+      return (a.port - b.port) * d;
+    case 'latency':
+      return cmpMissingLast(a.latencyMs, b.latencyMs);
+    case 'rating':
+      return cmpMissingLast(a.rating, b.rating);
+    case 'speed':
+      return cmpMissingLast(a.speedMbps, b.speedMbps);
+    case 'jitter':
+      return cmpMissingLast(a.jitterMs, b.jitterMs);
+    case 'loss':
+      return cmpMissingLast(a.lossPct, b.lossPct);
+    default:
+      return 0;
+  }
+}
+
 export function PoolTable(props: PoolTableProps) {
   const {
     items, libraryName, libraryNames, onLibraryChange,
@@ -99,6 +142,10 @@ export function PoolTable(props: PoolTableProps) {
   const [countries, setCountries] = useState<string[]>([]);
   const [sortKey, setSortKey] = useState<TableSortKey | null>(null);
   const [sortDir, setSortDir] = useState<SortDir | null>(null);
+  // 手动排序（SHU 2026-12-05）：只在点表头时排一次，排好的顺序记在这里固定住，
+  // 之后数据更新（延迟/测速/机房定位）不重排；新进池的 IP（不在这个顺序里）排最前，
+  // 扫描进池排最前（mergePool）不受影响。null = 自然顺序（池内顺序）。
+  const [sortedKeys, setSortedKeys] = useState<string[] | null>(null);
 
   // 机房定位日志面板：新一轮开始自动打开，用户点了 × 就隐藏，直到下一轮开始
   const [reidentifyLogOpen, setReidentifyLogOpen] = useState(true);
@@ -186,51 +233,16 @@ export function PoolTable(props: PoolTableProps) {
 
   // 表头排序：只对筛选后的 filtered 做一份拷贝再排，不改动 filtered 本身。
   // 缺失值（没测过速、抖动/丢包率为空）无论升序降序都排最后面。
+  // 手动排序（SHU 2026-12-05）：只在点表头时排一次，排好的顺序存在 sortedKeys 里固定住，
+  // 之后数据更新不重排；新进池的 IP（不在 sortedKeys 里）排最前，扫描进池排最前不受影响。
   const sortedItems = useMemo(() => {
-    if (!sortKey || !sortDir) return filtered;
-    const dir = sortDir === 'asc' ? 1 : -1;
-    const arr = [...filtered];
-    const cmpMissingLast = (a: number | undefined, b: number | undefined) => {
-      if (a === undefined && b === undefined) return 0;
-      if (a === undefined) return 1;
-      if (b === undefined) return -1;
-      return (a - b) * dir;
-    };
-    const cmpIp = (a: string, b: string) => {
-      const pa = a.split('.').map((x) => parseInt(x, 10) || 0);
-      const pb = b.split('.').map((x) => parseInt(x, 10) || 0);
-      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-        const d = (pa[i] ?? 0) - (pb[i] ?? 0);
-        if (d !== 0) return d;
-      }
-      return 0;
-    };
-    arr.sort((a, b) => {
-      switch (sortKey) {
-        case 'ip': {
-          const d = cmpIp(a.ip, b.ip);
-          return d !== 0 ? d * dir : (a.port - b.port) * dir;
-        }
-        case 'colo':
-          return (a.colo || '').localeCompare(b.colo || '') * dir;
-        case 'port':
-          return (a.port - b.port) * dir;
-        case 'latency':
-          return cmpMissingLast(a.latencyMs, b.latencyMs);
-        case 'rating':
-          return cmpMissingLast(a.rating, b.rating);
-        case 'speed':
-          return cmpMissingLast(a.speedMbps, b.speedMbps);
-        case 'jitter':
-          return cmpMissingLast(a.jitterMs, b.jitterMs);
-        case 'loss':
-          return cmpMissingLast(a.lossPct, b.lossPct);
-        default:
-          return 0;
-      }
-    });
-    return arr;
-  }, [filtered, sortKey, sortDir]);
+    if (!sortedKeys) return filtered;
+    const order = new Map(sortedKeys.map((k, i) => [k, i]));
+    const fresh = filtered.filter((it) => !order.has(poolKey(it.ip, it.port)));
+    const placed = filtered.filter((it) => order.has(poolKey(it.ip, it.port)));
+    placed.sort((a, b) => (order.get(poolKey(a.ip, a.port)) ?? 0) - (order.get(poolKey(b.ip, b.port)) ?? 0));
+    return [...fresh, ...placed];
+  }, [filtered, sortedKeys]);
 
   const checkedInView = filtered.filter((it) => checked.has(poolKey(it.ip, it.port)));
   const allChecked = filtered.length > 0 && checkedInView.length === filtered.length;
@@ -251,21 +263,31 @@ export function PoolTable(props: PoolTableProps) {
 
   // 表头排序：点一下升序，再点降序，第三下取消（恢复筛选后的原始顺序）
   const handleSortClick = (key: TableSortKey) => {
-    if (sortKey !== key) {
-      setSortKey(key);
-      setSortDir('asc');
-    } else if (sortDir === 'asc') {
-      setSortDir('desc');
-    } else {
-      setSortKey(null);
-      setSortDir(null);
+    // 手动排序（SHU 2026-12-05）：点表头排一次，同列 asc → desc → 取消；
+    // 排好就把顺序记在 sortedKeys 里固定住，之后数据更新不重排，点表头再排。
+    let nextKey: TableSortKey | null = key;
+    let nextDir: SortDir | null = 'asc';
+    if (sortKey === key && sortDir === 'asc') nextDir = 'desc';
+    else if (sortKey === key && sortDir === 'desc') {
+      nextKey = null;
+      nextDir = null;
     }
+    setSortKey(nextKey);
+    setSortDir(nextDir);
+    if (!nextKey || !nextDir) {
+      setSortedKeys(null);
+      return;
+    }
+    const arr = [...sortedItems];
+    arr.sort((a, b) => comparePoolItems(a, b, nextKey, nextDir));
+    setSortedKeys(arr.map((it) => poolKey(it.ip, it.port)));
   };
 
   // 切换库时排序状态重置（回到无排序）
   const handleLibraryChange = (n: string) => {
     setSortKey(null);
     setSortDir(null);
+    setSortedKeys(null);
     onLibraryChange(n);
   };
 

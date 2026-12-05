@@ -364,8 +364,9 @@ export default function App() {
   // ---- 延迟测试：按钮旁有轮数输入（默认 3 轮，1–5 轮，存设置里）；点一次就按轮数连跑，
 // 每轮把勾选的 IP 从头测一遍（SHU 2026-12-05 定：旧的单轮延迟 + 固定的 3 轮延迟测试
 // 合并成这一个，轮数可填）。每轮都是一轮单轮延迟（纯 TCP 拨号，不发 HTTP/TLS 请求，
-// 不触发 CF 限流），样本攒进 latencies（只留最近 3 个）；第 2 个样本起算抖动（最大-最小），
-// 丢包率按最近 3 次的成败算（失败轮数/3，不叠加，失败会随新跑成功清掉）。
+// 不触发 CF 限流），样本攒进 latencies（只留最近 5 个，SHU 2026-12-05 定：不管扫多少次，
+// 取最近 2 到 5 次的数据算）；第 2 个样本起算抖动（最大-最小，单个离群慢样本不计入），
+// 丢包率按最近 5 次的成败算（失败数/窗口长度，不叠加，失败会随新跑成功清掉）。
 // 并发 5、间隔 0（SHU 2026-12-05）；每轮结束存一次库；过程日志写 singleLogs，面板里显示。 ----
 const [singleTesting, setSingleTesting] = useState(false);
 const [singleProgress, setSingleProgress] = useState<{ done: number; total: number; round: number; rounds: number } | null>(null);
@@ -375,7 +376,7 @@ const singleStopRef = useRef(false);
 const singleAbortRef = useRef<Set<AbortController>>(new Set());
 const [singleLogs, setSingleLogs] = useState<string[]>([]);
 // 最近 3 次成败（丢包窗口），按 IP:port 记，会话内有效；丢包率本身存 PoolItem，持久化。
-// 刷新后窗口为空时，按池子里现有的 lossPct 补一个失败数（33.3%→1 次失败），窗口不断档。
+// 刷新后窗口为空时，按池子里现有的 lossPct 补一个 5 次窗口（失败数 + 成功数凑满 5 次），窗口不断档。
 const singleOutcomesRef = useRef<Map<string, boolean[]>>(new Map());
 const handleSingleLatency = async () => {
   if (!agentBaseUrl || singleTesting) return;
@@ -400,19 +401,29 @@ const handleSingleLatency = async () => {
   let updated = 0;
   let stopped = false;
   let currentRound = 1;
-  // 丢包窗口：刷新后为空时，按池子里现有的 lossPct 补失败数，不断档
+  // 丢包窗口：刷新后为空时，按池子里现有的 lossPct 补一个 5 次窗口（失败数 + 成功数凑满 5 次），不断档；
+  // 没测过的（lossPct 为空）窗口留空，等实测结果进来再算
   targets.forEach((item) => {
     const key = poolKey(item.ip, item.port);
     if (singleOutcomesRef.current.has(key)) return;
-    const fails = item.lossPct !== undefined ? Math.round((item.lossPct / 100) * 3) : 0;
-    singleOutcomesRef.current.set(key, Array(Math.max(0, Math.min(3, fails))).fill(false));
+    if (item.lossPct === undefined) {
+      singleOutcomesRef.current.set(key, []);
+      return;
+    }
+    const failCount = Math.max(0, Math.min(5, Math.round((item.lossPct / 100) * 5)));
+    singleOutcomesRef.current.set(key, [
+      ...Array(failCount).fill(false),
+      ...Array(5 - failCount).fill(true),
+    ]);
   });
+  // 记一轮成败，返回按最近 5 次算出的丢包率（失败数/窗口长度，1 位小数）
   const recordOutcome = (key: string, ok: boolean): number => {
     const arr = singleOutcomesRef.current.get(key) ?? [];
     arr.push(ok);
-    const next = arr.slice(-3);
+    const next = arr.slice(-5);
     singleOutcomesRef.current.set(key, next);
-    return next.filter((v) => !v).length;
+    const fails = next.filter((v) => !v).length;
+    return next.length === 0 ? 0 : Math.round((fails / next.length) * 1000) / 10;
   };
   const saveNow = async () => {
     if (currentLibrary === MAIN_POOL_NAME) {
@@ -467,26 +478,34 @@ const handleSingleLatency = async () => {
             }, controller.signal);
             if (res.ok && (res.latencyF !== undefined || res.latency !== undefined)) {
               const sample = res.latencyF !== undefined ? res.latencyF : (res.latency as number);
-              const fails = recordOutcome(key, true);
-              const lossPct = (fails / 3) * 100;
+              const lossPct = recordOutcome(key, true);
               applyToPool((prev) => prev.map((it) => {
                 if (poolKey(it.ip, it.port) !== key) return it;
-                const latencies = [...(it.latencies ?? []), sample].slice(-3);
+                const latencies = [...(it.latencies ?? []), sample].slice(-5);
                 const patch: Partial<PoolItem> = {
                   latencyMs: Math.round(Math.min(...latencies)),
                   latencies,
                   lossPct,
                 };
                 if (latencies.length >= 2) {
-                  patch.jitterMs = Math.round((Math.max(...latencies) - Math.min(...latencies)) * 10) / 10;
+                  // 抖动 = 最大-最小；但单个极端慢样本（比如某次拨号卡了 2 秒）会把抖动拉到上千，
+                  // 不能代表这个 IP 的真实稳定性：3 个以上样本时，最大样本如果比次大样本大 2 倍以上
+                  // 且高出 100ms 以上，就按次大样本算（单个离群值不计入抖动）。
+                  const sorted = [...latencies].sort((a, b) => a - b);
+                  const min = sorted[0];
+                  let max = sorted[sorted.length - 1];
+                  if (sorted.length >= 3) {
+                    const secondMax = sorted[sorted.length - 2];
+                    if (max > secondMax * 2 && max - secondMax > 100) max = secondMax;
+                  }
+                  patch.jitterMs = Math.round((max - min) * 10) / 10;
                 }
                 return toPoolItem({ ...it, ...patch });
               }));
               updated++;
               logLine(`${item.ip}:${item.port} 第${round}轮 ${sample.toFixed(1)}ms`);
             } else {
-              const fails = recordOutcome(key, false);
-              const lossPct = (fails / 3) * 100;
+              const lossPct = recordOutcome(key, false);
               applyToPool((prev) => prev.map((it) =>
                 poolKey(it.ip, it.port) === key ? toPoolItem({ ...it, lossPct }) : it,
               ));
@@ -502,8 +521,7 @@ const handleSingleLatency = async () => {
               return;
             }
             // 单个失败记一轮丢包（AGENT_BUSY、超时等），继续下一个
-            const fails = recordOutcome(key, false);
-            const lossPct = (fails / 3) * 100;
+            const lossPct = recordOutcome(key, false);
             applyToPool((prev) => prev.map((it) =>
               poolKey(it.ip, it.port) === key ? toPoolItem({ ...it, lossPct }) : it,
             ));
