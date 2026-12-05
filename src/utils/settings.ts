@@ -24,6 +24,8 @@ export interface V2Settings {
   defaultThreads: number;
   /** 扫描延迟上限（ms）：agent 探针的门槛，拨号超过的不做探针；进池仍按各地区阈值 */
   scanLatencyCapMs: number;
+  /** 延迟测试轮数：1–5 轮，默认 3；每轮把勾选的 IP 从头测一遍 */
+  latencyRounds: number;
 }
 
 export const DEFAULT_SETTINGS: V2Settings = {
@@ -37,6 +39,7 @@ export const DEFAULT_SETTINGS: V2Settings = {
   defaultCount: 500,
   defaultThreads: 32,
   scanLatencyCapMs: 500,
+  latencyRounds: 3,
 };
 
 const SETTINGS_KEY = 'CFSCAN_V2_SETTINGS';
@@ -63,6 +66,10 @@ export function loadSettings(): V2Settings {
     scanLatencyCapMs: (typeof saved.scanLatencyCapMs === 'number' && Number.isFinite(saved.scanLatencyCapMs) && saved.scanLatencyCapMs >= 100 && saved.scanLatencyCapMs <= 3000)
       ? Math.round(saved.scanLatencyCapMs)
       : DEFAULT_SETTINGS.scanLatencyCapMs,
+    // 延迟测试轮数：只认 1–5 内的整数，旧档/非法值落回默认 3。
+    latencyRounds: (typeof saved.latencyRounds === 'number' && Number.isFinite(saved.latencyRounds) && saved.latencyRounds >= 1 && saved.latencyRounds <= 5)
+      ? Math.round(saved.latencyRounds)
+      : DEFAULT_SETTINGS.latencyRounds,
   };
 }
 

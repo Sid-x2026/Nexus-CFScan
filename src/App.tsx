@@ -359,276 +359,201 @@ export default function App() {
     }
   }
 
-  // ---- 精确延迟测试：勾选的 IP 分 3 轮跑，每轮把勾选的从头测一遍（SHU 2026-12-03 定；
-  // 轮次跑法：一个 IP 连跑 3 次样本挤在一起没参照意义，改成每轮全测一遍）；
-  // 每 100 个停 20 秒；第一轮跑完就显示延迟，抖动/丢包率等 3 轮跑完再算；
-  // 每轮结束存一次库；过程日志写 retestLogs，面板里显示。 ----
-  const [preciseRetesting, setPreciseRetesting] = useState(false);
-  const [retestProgress, setRetestProgress] = useState<{ done: number; total: number; round: number } | null>(null);
-  const [retestPaused, setRetestPaused] = useState(false);
-  const retestPausedRef = useRef(false);
-  const retestStopRef = useRef(false);
-  const retestAbortRef = useRef<AbortController | null>(null);
-  const [retestLogs, setRetestLogs] = useState<string[]>([]);
   const [speedLogs, setSpeedLogs] = useState<string[]>([]);
-  const handlePreciseRetest = async () => {
-    if (!agentBaseUrl || preciseRetesting) return;
-    // 测勾选的 IP（SHU 2026-12-03：勾了 200 多个，延迟测试只跑前 20 个对不上）：
-    // 目标 = 当前库里已勾选的 IP（勾选本身就是范围；表头全选只勾当前筛选，
-    // 所以筛日本全选后再点延迟测试，测的就是这批日本 IP）；不再要求必须有延迟，
-    // 清过数据的 IP 也能重新测（没延迟的排最后）。
-    const targets = [...viewItems]
-      .filter((it) => checked.has(poolKey(it.ip, it.port)))
-      .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999));
-    if (!targets.length) { showToast('先勾选要延迟测试的 IP', 'info'); return; }
-    const total = targets.length * 3;
-    setPreciseRetesting(true);
-    retestStopRef.current = false;
-    retestPausedRef.current = false;
-    setRetestPaused(false);
-    setRetestProgress({ done: 0, total, round: 1 });
-    setRetestLogs([]);
-    // 日志：每次拨号返回直接记一行（成功记延迟，失败记一轮丢包），面板里显示
-    const logLine = (msg: string) => {
-      const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-      setRetestLogs((prev) => [...prev, `${time} ${msg}`].slice(-200));
-    };
-    // 每 IP 各轮的延迟样本（带小数，优先用 agent 的 latencyF）；失败的轮次记丢包
-    const samples = new Map<string, number[]>();
-    const failedRounds = new Map<string, number>();
-    let attempted = 0;
-    let stopped = false;
-    let stopRound = 1;
-    const saveNow = async () => {
-      if (currentLibrary === MAIN_POOL_NAME) {
-        await saveLibrary(MAIN_POOL_NAME, mainPoolRef.current).catch(() => undefined);
-      } else {
-        await saveLibrary(currentLibrary, customItemsRef.current).catch(() => undefined);
-      }
-    };
-    try {
-      for (let round = 1; round <= 3; round++) {
-        stopRound = round;
-        setRetestProgress({ done: attempted, total, round });
-        for (const item of targets) {
-          if (retestStopRef.current) { stopped = true; break; }
-          if (scanRunningRef.current) { showToast('扫描进行中，已停止延迟测试', 'info'); stopped = true; break; }
-          if (!agentOnlineRef.current) { showToast('本地代理已断开，已停止延迟测试', 'error'); stopped = true; break; }
-          if (retestPausedRef.current) {
-            if (!(await waitWhilePaused(retestPausedRef, retestStopRef, true))) { stopped = true; break; }
+
+  // ---- 延迟测试：按钮旁有轮数输入（默认 3 轮，1–5 轮，存设置里）；点一次就按轮数连跑，
+// 每轮把勾选的 IP 从头测一遍（SHU 2026-12-05 定：旧的单轮延迟 + 固定的 3 轮延迟测试
+// 合并成这一个，轮数可填）。每轮都是一轮单轮延迟（纯 TCP 拨号，不发 HTTP/TLS 请求，
+// 不触发 CF 限流），样本攒进 latencies（只留最近 3 个）；第 2 个样本起算抖动（最大-最小），
+// 丢包率按最近 3 次的成败算（失败轮数/3，不叠加，失败会随新跑成功清掉）。
+// 并发 5、间隔 0（SHU 2026-12-05）；每轮结束存一次库；过程日志写 singleLogs，面板里显示。 ----
+const [singleTesting, setSingleTesting] = useState(false);
+const [singleProgress, setSingleProgress] = useState<{ done: number; total: number; round: number; rounds: number } | null>(null);
+const [singlePaused, setSinglePaused] = useState(false);
+const singlePausedRef = useRef(false);
+const singleStopRef = useRef(false);
+const singleAbortRef = useRef<Set<AbortController>>(new Set());
+const [singleLogs, setSingleLogs] = useState<string[]>([]);
+// 最近 3 次成败（丢包窗口），按 IP:port 记，会话内有效；丢包率本身存 PoolItem，持久化。
+// 刷新后窗口为空时，按池子里现有的 lossPct 补一个失败数（33.3%→1 次失败），窗口不断档。
+const singleOutcomesRef = useRef<Map<string, boolean[]>>(new Map());
+const handleSingleLatency = async () => {
+  if (!agentBaseUrl || singleTesting) return;
+  // 目标 = 当前库里已勾选的 IP（和速度测试一个范围；按延迟排，没延迟的排最后）
+  const targets = [...viewItems]
+    .filter((it) => checked.has(poolKey(it.ip, it.port)))
+    .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999));
+  if (!targets.length) { showToast('先勾选要延迟测试的 IP', 'info'); return; }
+  const rounds = Math.min(5, Math.max(1, Math.round(settings.latencyRounds || 3)));
+  const total = targets.length * rounds;
+  setSingleTesting(true);
+  singleStopRef.current = false;
+  singlePausedRef.current = false;
+  setSinglePaused(false);
+  setSingleProgress({ done: 0, total, round: 1, rounds });
+  setSingleLogs([]);
+  const logLine = (msg: string) => {
+    const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    setSingleLogs((prev) => [...prev, `${time} ${msg}`].slice(-200));
+  };
+  let attempted = 0;
+  let updated = 0;
+  let stopped = false;
+  let currentRound = 1;
+  // 丢包窗口：刷新后为空时，按池子里现有的 lossPct 补失败数，不断档
+  targets.forEach((item) => {
+    const key = poolKey(item.ip, item.port);
+    if (singleOutcomesRef.current.has(key)) return;
+    const fails = item.lossPct !== undefined ? Math.round((item.lossPct / 100) * 3) : 0;
+    singleOutcomesRef.current.set(key, Array(Math.max(0, Math.min(3, fails))).fill(false));
+  });
+  const recordOutcome = (key: string, ok: boolean): number => {
+    const arr = singleOutcomesRef.current.get(key) ?? [];
+    arr.push(ok);
+    const next = arr.slice(-3);
+    singleOutcomesRef.current.set(key, next);
+    return next.filter((v) => !v).length;
+  };
+  const saveNow = async () => {
+    if (currentLibrary === MAIN_POOL_NAME) {
+      await saveLibrary(MAIN_POOL_NAME, mainPoolRef.current).catch(() => undefined);
+    } else {
+      await saveLibrary(currentLibrary, customItemsRef.current).catch(() => undefined);
+    }
+  };
+  const abortAll = () => {
+    singleAbortRef.current.forEach((c) => c.abort());
+    singleAbortRef.current.clear();
+  };
+  const applyToPool = (apply: (prev: PoolItem[]) => PoolItem[]) => {
+    if (currentLibrary === MAIN_POOL_NAME) {
+      setMainPool(apply);
+    } else {
+      setCustomItems(apply);
+    }
+  };
+  try {
+    for (let round = 1; round <= rounds; round++) {
+      if (stopped) break;
+      currentRound = round;
+      setSingleProgress({ done: attempted, total, round, rounds });
+      let nextIndex = 0;
+      const worker = async () => {
+        while (true) {
+          if (singleStopRef.current || stopped) return;
+          if (scanRunningRef.current) {
+            showToast('扫描进行中，已停止延迟测试', 'info');
+            stopped = true;
+            abortAll();
+            return;
           }
+          if (!agentOnlineRef.current) {
+            showToast('本地代理已断开，已停止延迟测试', 'error');
+            stopped = true;
+            abortAll();
+            return;
+          }
+          if (singlePausedRef.current) {
+            if (!(await waitWhilePaused(singlePausedRef, singleStopRef, true))) { stopped = true; return; }
+          }
+          const item = targets[nextIndex++];
+          if (!item) return;
           const key = poolKey(item.ip, item.port);
           const controller = new AbortController();
-          retestAbortRef.current = controller;
+          singleAbortRef.current.add(controller);
           try {
             const res = await latencySingle(agentBaseUrl, {
               host: item.ip, ip: item.ip, port: item.port, rounds: 1, timeoutMs: 3000,
             }, controller.signal);
             if (res.ok && (res.latencyF !== undefined || res.latency !== undefined)) {
               const sample = res.latencyF !== undefined ? res.latencyF : (res.latency as number);
-              const arr = samples.get(key) ?? [];
-              arr.push(sample);
-              samples.set(key, arr);
-              const best = Math.min(...arr);
-              const isLastRound = round === 3;
-              // 前两轮只更新延迟（最好一次）；最后一轮才算抖动/丢包率
-              const patch: Partial<PoolItem> = {
-                latencyMs: Math.round(best),
-                latencies: arr,
-              };
-              if (isLastRound) {
-                const fails = failedRounds.get(key) ?? 0;
-                patch.jitterMs = arr.length >= 2
-                  ? Math.round((Math.max(...arr) - Math.min(...arr)) * 10) / 10
-                  : 0;
-                patch.lossPct = (fails / 3) * 100;
-              }
-              const apply = (prev: PoolItem[]) => prev.map((it) =>
-                poolKey(it.ip, it.port) === key ? toPoolItem({ ...it, ...patch }) : it,
-              );
-              if (currentLibrary === MAIN_POOL_NAME) {
-                setMainPool(apply);
-              } else {
-                setCustomItems(apply);
-              }
-              logLine(
-                isLastRound
-                  ? `${item.ip}:${item.port} 第${round}轮 ${sample.toFixed(1)}ms，抖动 ${patch.jitterMs ?? 0}ms，丢包 ${Math.round((patch.lossPct ?? 0) * 10) / 10}%`
-                  : `${item.ip}:${item.port} 第${round}轮 ${sample.toFixed(1)}ms`,
-              );
+              const fails = recordOutcome(key, true);
+              const lossPct = (fails / 3) * 100;
+              applyToPool((prev) => prev.map((it) => {
+                if (poolKey(it.ip, it.port) !== key) return it;
+                const latencies = [...(it.latencies ?? []), sample].slice(-3);
+                const patch: Partial<PoolItem> = {
+                  latencyMs: Math.round(Math.min(...latencies)),
+                  latencies,
+                  lossPct,
+                };
+                if (latencies.length >= 2) {
+                  patch.jitterMs = Math.round((Math.max(...latencies) - Math.min(...latencies)) * 10) / 10;
+                }
+                return toPoolItem({ ...it, ...patch });
+              }));
+              updated++;
+              logLine(`${item.ip}:${item.port} 第${round}轮 ${sample.toFixed(1)}ms`);
             } else {
-              // 本轮没拿到延迟（ok=false），记一轮丢包
-              failedRounds.set(key, (failedRounds.get(key) ?? 0) + 1);
+              const fails = recordOutcome(key, false);
+              const lossPct = (fails / 3) * 100;
+              applyToPool((prev) => prev.map((it) =>
+                poolKey(it.ip, it.port) === key ? toPoolItem({ ...it, lossPct }) : it,
+              ));
               logLine(`${item.ip}:${item.port} 第${round}轮 失败（记一轮丢包）`);
             }
           } catch (e) {
             // 点了停止：中断后直接退出；后端关了（连不上）：也直接停，别把剩下的一直跑完
-            if (retestStopRef.current) { stopped = true; break; }
-            if (e instanceof TypeError) { showToast('本地代理连接失败，已停止延迟测试', 'error'); stopped = true; break; }
+            if (singleStopRef.current || stopped) { stopped = true; return; }
+            if (e instanceof TypeError) {
+              showToast('本地代理连接失败，已停止延迟测试', 'error');
+              stopped = true;
+              abortAll();
+              return;
+            }
             // 单个失败记一轮丢包（AGENT_BUSY、超时等），继续下一个
-            failedRounds.set(key, (failedRounds.get(key) ?? 0) + 1);
+            const fails = recordOutcome(key, false);
+            const lossPct = (fails / 3) * 100;
+            applyToPool((prev) => prev.map((it) =>
+              poolKey(it.ip, it.port) === key ? toPoolItem({ ...it, lossPct }) : it,
+            ));
             logLine(`${item.ip}:${item.port} 第${round}轮 失败（记一轮丢包）`);
           } finally {
-            retestAbortRef.current = null;
+            singleAbortRef.current.delete(controller);
           }
-          if (retestStopRef.current) { stopped = true; break; }
+          if (singleStopRef.current || stopped) return;
           attempted++;
-          setRetestProgress({ done: attempted, total, round });
-          // 纯 TCP 拨号，不发 HTTP/TLS 请求，不触发 CF 限流，不用长停（SHU 2026-12-04）
-          await sleep(50);
+          setSingleProgress({ done: attempted, total, round, rounds });
         }
-        if (stopped) break;
-        await saveNow();
-      }
+      };
+      // 并发 5：纯 TCP 拨号，不发 HTTP/TLS 请求，不触发 CF 限流（SHU 2026-12-05）
+      await Promise.all(Array.from({ length: Math.min(5, targets.length) }, () => worker()));
+      if (stopped) break;
       await saveNow();
-      const done = samples.size;
-      logLine(
-        stopped ? `已停止延迟测试：${done}/${targets.length} 个已更新（第 ${stopRound} 轮）` : `精确延迟测试完成：${done}/${targets.length} 个已更新（3 轮）`,
-      );
-      showToast(
-        stopped ? `已停止延迟测试：${done}/${targets.length} 个已更新（第 ${stopRound} 轮）` : `精确延迟测试完成：${done}/${targets.length} 个已更新（3 轮）`,
-        stopped ? 'info' : 'success',
-      );
-    } finally {
-      setPreciseRetesting(false);
-      setRetestProgress(null);
-      retestPausedRef.current = false;
-      retestStopRef.current = false;
-      setRetestPaused(false);
     }
-  };
-
-  // 延迟测试暂停 / 停止：停止中断正在跑的 /latency
-  const toggleRetestPause = () => {
-    if (!preciseRetesting) return;
-    const next = !retestPausedRef.current;
-    retestPausedRef.current = next;
-    setRetestPaused(next);
-  };
-  const stopRetest = () => {
-    if (!preciseRetesting) return;
-    retestStopRef.current = true;
-    retestPausedRef.current = false;
-    setRetestPaused(false);
-    retestAbortRef.current?.abort();
-  };
-
-  // ---- 单轮测延迟：只跑一轮，快速刷新勾选 IP 的延迟（SHU 2026-12-03：美国节点多，
-  // 想快速过掉延迟高的；3 轮的延迟测试太慢）；只更新 latencyMs（显示的延迟），
-  // 不碰 latencies/抖动/丢包率（那是 3 轮测试的活，评级门槛也不受影响；评级分会随新延迟重算，
-  // 因为 toPoolItem 里 ratingOf 用的是当前 latencyMs）；失败的不改延迟，只记日志。
-  // 每条间隔 300ms、每 100 个停 20 秒；过程日志写 singleLogs，面板里显示。 ----
-  const [singleTesting, setSingleTesting] = useState(false);
-  const [singleProgress, setSingleProgress] = useState<{ done: number; total: number } | null>(null);
-  const [singlePaused, setSinglePaused] = useState(false);
-  const singlePausedRef = useRef(false);
-  const singleStopRef = useRef(false);
-  const singleAbortRef = useRef<AbortController | null>(null);
-  const [singleLogs, setSingleLogs] = useState<string[]>([]);
-  const handleSingleLatency = async () => {
-    if (!agentBaseUrl || singleTesting) return;
-    // 目标 = 当前库里已勾选的 IP（和延迟测试、速度测试一个范围；按延迟排，没延迟的排最后）
-    const targets = [...viewItems]
-      .filter((it) => checked.has(poolKey(it.ip, it.port)))
-      .sort((a, b) => (a.latencyMs ?? 9999) - (b.latencyMs ?? 9999));
-    if (!targets.length) { showToast('先勾选要单轮测延迟的 IP', 'info'); return; }
-    const total = targets.length;
-    setSingleTesting(true);
+    await saveNow();
+    logLine(
+      stopped ? `已停止延迟测试：${updated}/${total} 个已更新（第 ${currentRound} 轮）` : `延迟测试完成：${updated}/${total} 个已更新（${rounds} 轮）`,
+    );
+    showToast(
+      stopped ? `已停止延迟测试：${updated}/${total} 个已更新` : `延迟测试完成：${updated}/${total} 个已更新（${rounds} 轮）`,
+      stopped ? 'info' : 'success',
+    );
+  } finally {
+    setSingleTesting(false);
+    setSingleProgress(null);
+    singlePausedRef.current = false;
     singleStopRef.current = false;
-    singlePausedRef.current = false;
     setSinglePaused(false);
-    setSingleProgress({ done: 0, total });
-    setSingleLogs([]);
-    const logLine = (msg: string) => {
-      const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-      setSingleLogs((prev) => [...prev, `${time} ${msg}`].slice(-200));
-    };
-    let attempted = 0;
-    let updated = 0;
-    let stopped = false;
-    const saveNow = async () => {
-      if (currentLibrary === MAIN_POOL_NAME) {
-        await saveLibrary(MAIN_POOL_NAME, mainPoolRef.current).catch(() => undefined);
-      } else {
-        await saveLibrary(currentLibrary, customItemsRef.current).catch(() => undefined);
-      }
-    };
-    try {
-      for (const item of targets) {
-        if (singleStopRef.current) { stopped = true; break; }
-        if (scanRunningRef.current) { showToast('扫描进行中，已停止单轮延迟', 'info'); stopped = true; break; }
-        if (!agentOnlineRef.current) { showToast('本地代理已断开，已停止单轮延迟', 'error'); stopped = true; break; }
-        if (singlePausedRef.current) {
-          if (!(await waitWhilePaused(singlePausedRef, singleStopRef, true))) { stopped = true; break; }
-        }
-        const key = poolKey(item.ip, item.port);
-        const controller = new AbortController();
-        singleAbortRef.current = controller;
-        try {
-          const res = await latencySingle(agentBaseUrl, {
-            host: item.ip, ip: item.ip, port: item.port, rounds: 1, timeoutMs: 3000,
-          }, controller.signal);
-          if (res.ok && (res.latencyF !== undefined || res.latency !== undefined)) {
-            const sample = res.latencyF !== undefined ? res.latencyF : (res.latency as number);
-            const patch: Partial<PoolItem> = { latencyMs: Math.round(sample) };
-            const apply = (prev: PoolItem[]) => prev.map((it) =>
-              poolKey(it.ip, it.port) === key ? toPoolItem({ ...it, ...patch }) : it,
-            );
-            if (currentLibrary === MAIN_POOL_NAME) {
-              setMainPool(apply);
-            } else {
-              setCustomItems(apply);
-            }
-            updated++;
-            logLine(`${item.ip}:${item.port} ${sample.toFixed(1)}ms`);
-          } else {
-            logLine(`${item.ip}:${item.port} 失败（延迟未改）`);
-          }
-        } catch (e) {
-          // 点了停止：中断后直接退出；后端关了（连不上）：也直接停，别把剩下的一直跑完
-          if (singleStopRef.current) { stopped = true; break; }
-          if (e instanceof TypeError) { showToast('本地代理连接失败，已停止单轮延迟', 'error'); stopped = true; break; }
-          logLine(`${item.ip}:${item.port} 失败（延迟未改）`);
-        } finally {
-          singleAbortRef.current = null;
-        }
-        if (singleStopRef.current) { stopped = true; break; }
-        attempted++;
-        setSingleProgress({ done: attempted, total });
-        // 纯 TCP 拨号，不发 HTTP/TLS 请求，不触发 CF 限流，不用长停（SHU 2026-12-04）
-        await sleep(50);
-      }
-      await saveNow();
-      logLine(
-        stopped ? `已停止单轮延迟：${updated}/${targets.length} 个已更新` : `单轮延迟完成：${updated}/${targets.length} 个已更新`,
-      );
-      showToast(
-        stopped ? `已停止单轮延迟：${updated}/${targets.length} 个已更新` : `单轮延迟完成：${updated}/${targets.length} 个已更新`,
-        stopped ? 'info' : 'success',
-      );
-    } finally {
-      setSingleTesting(false);
-      setSingleProgress(null);
-      singlePausedRef.current = false;
-      singleStopRef.current = false;
-      setSinglePaused(false);
-    }
-  };
+    singleAbortRef.current.clear();
+  }
+};
 
-  // 单轮延迟暂停 / 停止：停止中断正在跑的 /latency
-  const toggleSinglePause = () => {
-    if (!singleTesting) return;
-    const next = !singlePausedRef.current;
-    singlePausedRef.current = next;
-    setSinglePaused(next);
-  };
-  const stopSingle = () => {
-    if (!singleTesting) return;
-    singleStopRef.current = true;
-    singlePausedRef.current = false;
-    setSinglePaused(false);
-    singleAbortRef.current?.abort();
-  };
+// 延迟测试暂停 / 停止：停止中断正在跑的 /latency
+const toggleSinglePause = () => {
+  if (!singleTesting) return;
+  const next = !singlePausedRef.current;
+  singlePausedRef.current = next;
+  setSinglePaused(next);
+};
+const stopSingle = () => {
+  if (!singleTesting) return;
+  singleStopRef.current = true;
+  singlePausedRef.current = false;
+  setSinglePaused(false);
+  singleAbortRef.current.forEach((c) => c.abort());
+  singleAbortRef.current.clear();
+};
 
   // ---- 机房定位：对机房未知的 IP 逐个调 /probe 重拿机房（手动，无重试） ----
   const [reidentifying, setReidentifying] = useState(false);
@@ -659,6 +584,7 @@ export default function App() {
     let stillUnknown = 0;
     let failed = 0;
     let stopped = false;
+    let doneCount = 0;
     try {
       for (const item of targets) {
         if (reidentifyStopRef.current) { stopped = true; logLine('已停止机房定位'); break; }
@@ -724,6 +650,13 @@ export default function App() {
         }
         if (reidentifyStopRef.current) { stopped = true; logLine('已停止机房定位'); break; }
         bumpDone();
+        doneCount++;
+        // 每 50 个停 20 秒（SHU 2026-12-05）：/probe 做 TLS 握手 + trace，跑多了有 429 风险，
+        // 停一下让 CF 的限流窗口清掉；走 sleepGap，停顿里暂停/停止/扫描/断线都能马上响应
+        if (doneCount % 50 === 0 && doneCount < targets.length) {
+          logLine(`已定位 ${doneCount} 个，间隔 20 秒…`);
+          if (!(await sleepGap(20000, reidentifyPausedRef, reidentifyStopRef, true))) { stopped = true; break; }
+        }
         await sleep(500);
       }
       if (updated > 0) {
@@ -983,12 +916,8 @@ export default function App() {
             onClearMeasuredData={handleClearMeasuredData}
             onSaveToLibrary={handleSaveToLibrary}
             onFission={() => setFissionOpen(true)}
-            onPreciseRetest={handlePreciseRetest}
-            preciseRetesting={preciseRetesting}
-            retestProgress={retestProgress}
-            retestPaused={retestPaused}
-            onRetestPauseToggle={toggleRetestPause}
-            onRetestStop={stopRetest}
+            latencyRounds={settings.latencyRounds}
+            onLatencyRoundsChange={(n) => handleSettingsChange({ ...settings, latencyRounds: n })}
             onSingleLatency={handleSingleLatency}
             singleTesting={singleTesting}
             singleProgress={singleProgress}
@@ -1007,7 +936,6 @@ export default function App() {
             onReidentifyPauseToggle={toggleReidentifyPause}
             onReidentifyStop={stopReidentify}
             reidentifyLogs={reidentifyLogs}
-            retestLogs={retestLogs}
             singleLogs={singleLogs}
             speedLogs={speedLogs}
             scanRunning={scanRunning}

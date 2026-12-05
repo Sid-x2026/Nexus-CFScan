@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Trash2, Split, Plus, Gauge, ChevronDown, ChevronUp, Pencil, X, Zap, Copy, MapPin,
+  Trash2, Split, Plus, ChevronDown, ChevronUp, Pencil, X, Zap, Copy, MapPin,
   Pause, Play, Square, Eraser, Timer,
 } from 'lucide-react';
 import {
@@ -29,19 +29,16 @@ interface PoolTableProps {
   onClearMeasuredData: (items: PoolItem[]) => void;
   onSaveToLibrary: (items: PoolItem[], libName: string) => void;
   onFission: () => void;
-  onPreciseRetest: () => void;
-  preciseRetesting: boolean;
-  retestProgress: { done: number; total: number; round?: number } | null;
-  retestPaused: boolean;
-  onRetestPauseToggle: () => void;
-  onRetestStop: () => void;
-  /** 单轮测延迟：只跑一轮，快速刷新勾选 IP 的延迟（SHU 2026-12-03：美国节点多，想快速过掉延迟高的） */
+  /** 延迟测试：按轮数连跑，每轮把勾选的 IP 从头测一遍（SHU 2026-12-05：单轮延迟 + 3 轮延迟测试合并，轮数可填） */
   onSingleLatency: () => void;
   singleTesting: boolean;
-  singleProgress: { done: number; total: number } | null;
+  singleProgress: { done: number; total: number; round: number; rounds: number } | null;
   singlePaused: boolean;
   onSinglePauseToggle: () => void;
   onSingleStop: () => void;
+  /** 延迟测试轮数：1–5 轮，默认 3 */
+  latencyRounds: number;
+  onLatencyRoundsChange: (n: number) => void;
   onBatchSpeedTest: () => void;
   speedProgress: { done: number; total: number } | null;
   speedPaused: boolean;
@@ -55,7 +52,6 @@ interface PoolTableProps {
   onReidentifyPauseToggle: () => void;
   onReidentifyStop: () => void;
   reidentifyLogs: string[];
-  retestLogs: string[];
   singleLogs: string[];
   speedLogs: string[];
   scanRunning: boolean;
@@ -90,13 +86,13 @@ export function PoolTable(props: PoolTableProps) {
     items, libraryName, libraryNames, onLibraryChange,
     onCreateLibrary, onRenameLibrary, onDeleteLibrary,
     checked, onToggleCheck, onToggleCheckAll, onDeleteItems, onClearMeasuredData,
-    onSaveToLibrary, onFission, onPreciseRetest, preciseRetesting,
-    retestProgress, retestPaused, onRetestPauseToggle, onRetestStop,
+    onSaveToLibrary, onFission,
     onSingleLatency, singleTesting, singleProgress, singlePaused, onSinglePauseToggle, onSingleStop,
+    latencyRounds, onLatencyRoundsChange,
     onBatchSpeedTest, speedProgress, speedPaused, onSpeedPauseToggle, onSpeedStop,
     onReidentifyColo, reidentifying,
     reidentifyProgress, reidentifyPaused, onReidentifyPauseToggle, onReidentifyStop,
-    reidentifyLogs, retestLogs, singleLogs, speedLogs,
+    reidentifyLogs, singleLogs, speedLogs,
     scanRunning, agentOnline, speedPending, toast,
   } = props;
 
@@ -112,14 +108,7 @@ export function PoolTable(props: PoolTableProps) {
     const el = reidentifyLogBoxRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [reidentifyLogs, reidentifyLogOpen]);
-  // 延迟测试 / 速度测试日志面板：和机房定位日志同一个做法
-  const [retestLogOpen, setRetestLogOpen] = useState(true);
-  useEffect(() => { if (preciseRetesting) setRetestLogOpen(true); }, [preciseRetesting]);
-  const retestLogBoxRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = retestLogBoxRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [retestLogs, retestLogOpen]);
+  // 速度测试日志面板：和机房定位日志同一个做法
   const [speedLogOpen, setSpeedLogOpen] = useState(true);
   useEffect(() => { if (speedProgress) setSpeedLogOpen(true); }, [speedProgress]);
   const speedLogBoxRef = useRef<HTMLDivElement>(null);
@@ -127,7 +116,7 @@ export function PoolTable(props: PoolTableProps) {
     const el = speedLogBoxRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [speedLogs, speedLogOpen]);
-  // 单轮延迟日志面板：和延迟测试日志同一个做法
+  // 延迟测试日志面板：和机房定位日志同一个做法
   const [singleLogOpen, setSingleLogOpen] = useState(true);
   useEffect(() => { if (singleTesting) setSingleLogOpen(true); }, [singleTesting]);
   const singleLogBoxRef = useRef<HTMLDivElement>(null);
@@ -135,6 +124,9 @@ export function PoolTable(props: PoolTableProps) {
     const el = singleLogBoxRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [singleLogs, singleLogOpen]);
+  // 延迟测试轮数输入框的本地文本（输空/非法时不提交，失焦恢复成当前轮数）
+  const [roundsInput, setRoundsInput] = useState(String(latencyRounds));
+  useEffect(() => { setRoundsInput(String(latencyRounds)); }, [latencyRounds]);
   const [managingLibs, setManagingLibs] = useState(false);
   const [newLibName, setNewLibName] = useState('');
   const [saveTargetLib, setSaveTargetLib] = useState('');
@@ -421,15 +413,9 @@ export function PoolTable(props: PoolTableProps) {
       paused: reidentifyPaused, onPause: onReidentifyPauseToggle, onStop: onReidentifyStop,
     });
   }
-  if (preciseRetesting && retestProgress) {
-    activeTasks.push({
-      key: 'retest', label: retestProgress.round ? `延迟测试（第 ${retestProgress.round}/3 轮）` : '延迟测试', progress: retestProgress,
-      paused: retestPaused, onPause: onRetestPauseToggle, onStop: onRetestStop,
-    });
-  }
   if (singleTesting && singleProgress) {
     activeTasks.push({
-      key: 'single', label: '单轮延迟', progress: singleProgress,
+      key: 'single', label: `延迟测试（第 ${singleProgress.round}/${singleProgress.rounds} 轮）`, progress: singleProgress,
       paused: singlePaused, onPause: onSinglePauseToggle, onStop: onSingleStop,
     });
   }
@@ -609,27 +595,36 @@ export function PoolTable(props: PoolTableProps) {
             <Copy className="w-4 h-4" /> 复制
           </button>
         </div>
-        <div className="flex gap-2 ml-auto flex-wrap">
+        <div className="flex gap-2 ml-auto flex-wrap items-center">
           <button
             type="button" className="ios-btn-gray"
             onClick={onSingleLatency}
-            disabled={singleTesting || preciseRetesting || speedPending.size > 0 || scanRunning || !agentOnline}
-            title="只跑一轮，快速刷新勾选 IP 的延迟；不算抖动、丢包率，不碰评级门槛；想筛掉延迟高的先用它"
+            disabled={singleTesting || speedPending.size > 0 || scanRunning || !agentOnline}
+            title="按轮数连跑，每轮把勾选的 IP 从头测一遍；第 2 个样本起算抖动，丢包率按最近 3 次的成败算；速度测试进行中时不可用（两边不同时跑，防 CF 限流）"
           >
-            <Timer className="w-4 h-4" /> {singleTesting ? '测试中…' : '单轮延迟'}
+            <Timer className="w-4 h-4" /> {singleTesting ? '测试中…' : '延迟测试'}
           </button>
-          <button
-            type="button" className="ios-btn-gray"
-            onClick={onPreciseRetest}
-            disabled={preciseRetesting || singleTesting || speedPending.size > 0 || scanRunning || !agentOnline}
-            title="分 3 轮跑，每轮把勾选的 IP 从头测一遍；第一轮出延迟，3 轮跑完算抖动、丢包率，评级更准；速度测试进行中时不可用（两边不同时跑，防 CF 限流）"
-          >
-            <Gauge className="w-4 h-4" /> {preciseRetesting ? '测试中…' : '延迟测试'}
-          </button>
+          <span className="flex items-center gap-1 text-sm text-gray-500">
+            <input
+              type="number" min={1} max={5} step={1}
+              value={roundsInput}
+              disabled={singleTesting || speedPending.size > 0 || scanRunning || !agentOnline}
+              onChange={(e) => {
+                const v = e.target.value;
+                setRoundsInput(v);
+                const n = parseInt(v, 10);
+                if (Number.isFinite(n)) onLatencyRoundsChange(Math.min(5, Math.max(1, n)));
+              }}
+              onBlur={() => setRoundsInput(String(latencyRounds))}
+              className="ios-input-sm w-12 text-center"
+              title="延迟测试轮数：1–5 轮，每轮把勾选的 IP 从头测一遍"
+            />
+            轮
+          </span>
           <button
             type="button" className="ios-btn-gray"
             onClick={onBatchSpeedTest}
-            disabled={speedPending.size > 0 || preciseRetesting || singleTesting || scanRunning || !agentOnline}
+            disabled={speedPending.size > 0 || singleTesting || scanRunning || !agentOnline}
             title="对勾选的 IP 批量测下载速度，顺序跑；延迟测试进行中时不可用（两边不同时跑，防 CF 限流）"
           >
             <Zap className="w-4 h-4" /> {speedPending.size > 0 ? '测试中…' : '速度测试'}
@@ -705,36 +700,12 @@ export function PoolTable(props: PoolTableProps) {
       )}
 
       {/* 延迟测试日志：有日志或正在测试时显示，× 关闭后下一轮开始再自动打开 */}
-      {(retestLogs.length > 0 || preciseRetesting) && retestLogOpen && (
-        <div className="border-t border-black/5 dark:border-white/10">
-          <div className="px-4 py-2 flex items-center gap-2">
-            <span className="font-semibold text-sm flex-1">延迟测试日志</span>
-            {retestProgress && (
-              <span className="text-xs text-gray-400">{retestProgress.done}/{retestProgress.total}</span>
-            )}
-            <button type="button" className="ios-btn-text" onClick={() => setRetestLogOpen(false)} title="关闭日志">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div ref={retestLogBoxRef} className="mx-4 mb-3 h-[264px] overflow-y-auto rounded-lg border border-black/10 dark:border-white/10 px-4 py-3 bg-[#1C1C1E] font-mono text-xs leading-5">
-            {retestLogs.length === 0 ? (
-              <div className="text-gray-500">正在延迟测试…</div>
-            ) : (
-              retestLogs.map((line, i) => (
-                <div key={i} className={`whitespace-pre-wrap break-words ${logLineClass(line)}`}>{line}</div>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* 单轮延迟日志：有日志或正在测试时显示，× 关闭后下一轮开始再自动打开 */}
       {(singleLogs.length > 0 || singleTesting) && singleLogOpen && (
         <div className="border-t border-black/5 dark:border-white/10">
           <div className="px-4 py-2 flex items-center gap-2">
-            <span className="font-semibold text-sm flex-1">单轮延迟日志</span>
+            <span className="font-semibold text-sm flex-1">延迟测试日志</span>
             {singleProgress && (
-              <span className="text-xs text-gray-400">{singleProgress.done}/{singleProgress.total}</span>
+              <span className="text-xs text-gray-400">第 {singleProgress.round}/{singleProgress.rounds} 轮 · {singleProgress.done}/{singleProgress.total}</span>
             )}
             <button type="button" className="ios-btn-text" onClick={() => setSingleLogOpen(false)} title="关闭日志">
               <X className="w-4 h-4" />
