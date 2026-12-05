@@ -17,7 +17,7 @@ import { loadSettings, saveSettings, SPEED_URL, type V2Settings } from './utils/
 import {
   loadBlacklist, saveBlacklist, type BlacklistMap,
 } from './utils/blacklist';
-import { probeLocalAgent, speedSingle, latencySingle, probeSingle, AGENT_BUSY_ERROR } from './utils/localAgent';
+import { probeLocalAgent, probeAgentUrl, speedSingle, latencySingle, probeSingle, AGENT_BUSY_ERROR } from './utils/localAgent';
 import type { ScanResult } from './utils/scanner';
 
 function sleep(ms: number): Promise<void> {
@@ -132,8 +132,22 @@ export default function App() {
     return () => window.removeEventListener('auth:expired', handler);
   }, []);
 
-  // ---- 探本地代理 ----
+  // ---- 探本地代理（SHU 2026-12-05：自定义探针优先，填了就用填的地址；留空才自动探测本机 agent）----
   const probeAgent = useCallback(async () => {
+    const custom = (settings.customProbeUrl || '').trim().replace(/\/+$/, '');
+    if (custom) {
+      const res = await probeAgentUrl(custom);
+      if (res.online) {
+        setAgentBaseUrl(res.baseUrl);
+        setAgentOnline(true);
+        setAgentVersion(res.status.version || '');
+      } else {
+        setAgentBaseUrl(null);
+        setAgentOnline(false);
+        setAgentVersion('');
+      }
+      return;
+    }
     const res = await probeLocalAgent();
     if (res.online) {
       setAgentBaseUrl(res.baseUrl);
@@ -142,8 +156,9 @@ export default function App() {
     } else {
       setAgentBaseUrl(null);
       setAgentOnline(false);
+      setAgentVersion('');
     }
-  }, []);
+  }, [settings.customProbeUrl]);
   // 手动刷新：只有点刷新按钮时才转圈，自动 30 秒轮询不触发
   const [probing, setProbing] = useState(false);
   const handleProbeAgent = async () => {
@@ -375,7 +390,7 @@ const singlePausedRef = useRef(false);
 const singleStopRef = useRef(false);
 const singleAbortRef = useRef<Set<AbortController>>(new Set());
 const [singleLogs, setSingleLogs] = useState<string[]>([]);
-// 最近 3 次成败（丢包窗口），按 IP:port 记，会话内有效；丢包率本身存 PoolItem，持久化。
+// 最近 5 次成败（丢包窗口），按 IP:port 记，会话内有效；丢包率本身存 PoolItem，持久化。
 // 刷新后窗口为空时，按池子里现有的 lossPct 补一个 5 次窗口（失败数 + 成功数凑满 5 次），窗口不断档。
 const singleOutcomesRef = useRef<Map<string, boolean[]>>(new Map());
 const handleSingleLatency = async () => {
@@ -876,8 +891,10 @@ const stopSingle = () => {
             <h1 className="font-bold text-base leading-tight">Nexus-CFScan <span className="text-xs font-medium text-gray-400">v2 · 优选池</span></h1>
             <p className="text-xs text-gray-400 truncate">
               {agentOnline
-                ? `本地代理已连接（${agentBaseUrl}${agentVersion ? ` · v${agentVersion}` : ''}）`
-                : '本地代理未连接：扫描、速度测试需要先启动本地代理（默认端口 13335）'}
+                ? `探针已连接（${agentBaseUrl}${agentVersion ? ` · v${agentVersion}` : ''}）`
+                : settings.customProbeUrl.trim()
+                  ? `自定义探针未连接：${settings.customProbeUrl.trim()} 连不上，检查该 agent 是否在跑`
+                  : '本地代理未连接：扫描、速度测试需要先启动本地代理（默认端口 13335）'}
             </p>
           </div>
           <button
@@ -885,7 +902,7 @@ const stopSingle = () => {
             className="ios-btn-gray !px-2.5"
             onClick={handleProbeAgent}
             disabled={probing}
-            title="重新检测本地代理"
+            title="重新检测探针"
           >
             <RefreshCw className={`w-4 h-4 ${probing ? 'animate-spin' : ''}`} />
           </button>
@@ -936,6 +953,8 @@ const stopSingle = () => {
             onFission={() => setFissionOpen(true)}
             latencyRounds={settings.latencyRounds}
             onLatencyRoundsChange={(n) => handleSettingsChange({ ...settings, latencyRounds: n })}
+            customProbeUrl={settings.customProbeUrl}
+            onCustomProbeUrlChange={(url) => handleSettingsChange({ ...settings, customProbeUrl: url })}
             onSingleLatency={handleSingleLatency}
             singleTesting={singleTesting}
             singleProgress={singleProgress}

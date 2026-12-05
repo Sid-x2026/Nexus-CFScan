@@ -14,6 +14,8 @@ export interface RegionThresholds {
 export interface V2Settings {
   /** 探针域名（SNI），全局一个 */
   probeHost: string;
+  /** 自定义探针（agent）地址：填了就用它做测量探针（扫描、定位、延迟、测速都走它），留空用自动探测的本地 agent */
+  customProbeUrl: string;
   /** 各地区延迟上限（ms） */
   thresholds: RegionThresholds;
   /** 批间隔（秒）：20 / 30 / 50 */
@@ -30,6 +32,7 @@ export interface V2Settings {
 
 export const DEFAULT_SETTINGS: V2Settings = {
   probeHost: '',
+  customProbeUrl: '',
   thresholds: {
     asia: REGION_META.asia.defaultLatency,
     us: REGION_META.us.defaultLatency,
@@ -55,8 +58,13 @@ export function loadSettings(): V2Settings {
   }
   // 探针域名：优先读老 key（旧设置自动迁移）
   const probeHost = localStorage.getItem(PROBE_HOST_KEY) || saved.probeHost || '';
+  // 自定义探针地址：只认字符串，去掉首尾空格和末尾斜杠
+  const customProbeUrl = typeof saved.customProbeUrl === 'string'
+    ? saved.customProbeUrl.trim().replace(/\/+$/, '')
+    : '';
   return {
     probeHost,
+    customProbeUrl,
     thresholds: { ...DEFAULT_SETTINGS.thresholds, ...(saved.thresholds || {}) },
     // 旧档 60/120 不在新档位里时落回默认 30，避免分段按钮一个都不亮。
     batchIntervalSec: [20, 30, 50].includes(saved.batchIntervalSec ?? 0) ? (saved.batchIntervalSec as number) : DEFAULT_SETTINGS.batchIntervalSec,

@@ -187,6 +187,23 @@ export async function probeLocalAgent(port: number = DEFAULT_AGENT_PORT): Promis
     return { online: false, reason: 'offline' };
 }
 
+/** 探测一个指定的 agent 地址（自定义探针）：直接连它测 /status，确认是 agent 才算在线。 */
+export async function probeAgentUrl(baseUrl: string): Promise<AgentProbeResult> {
+    const url = baseUrl.trim().replace(/\/+$/, '');
+    if (!url) return { online: false, reason: 'offline' };
+    try {
+        const res = await agentFetch(url, '/status', { method: 'GET' }, 3000);
+        if (!res.ok) return { online: false, reason: 'offline' };
+        const status = (await res.json()) as AgentStatus;
+        if (!status || (status.service !== 'kgcfip-agent' && status.service !== 'cfdata' && status.running === undefined)) {
+            return { online: false, reason: 'offline' };
+        }
+        return { online: true, baseUrl: url, status };
+    } catch {
+        return { online: false, reason: 'offline' };
+    }
+}
+
 // ==================================================================
 // 下发 / 轮询 / 停止
 // ==================================================================

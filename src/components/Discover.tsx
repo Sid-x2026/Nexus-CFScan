@@ -1,7 +1,7 @@
 // Nexus-CFScan v2 发现新 IP（扫描区）
 // 一键「扫一段」+ 收起来的高级设置；扫到的合格 IP 自动进优选池。
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Radar, ChevronDown, ChevronUp, RefreshCw, Square, Globe, Upload,
   Save, Download, Trash2, ShieldCheck, Loader2, Search, Pause, Play,
@@ -369,17 +369,20 @@ export function Discover(props: DiscoverProps) {
       toast(e instanceof Error ? e.message : '准备扫描目标失败', 'error');
       return;
     }
-    // 去重 + 黑名单过滤（只在开头过一次）
+    // 去重 + 黑名单过滤（只在开头过一次；SHU 2026-12-05：只过滤勾选的组，未勾选的组不进过滤、可重新扫）
     const deduped = Array.from(new Set(candidates));
     const bl = blacklistRef.current;
+    const unchecked = blUncheckedRef.current;
     const fresh = deduped.filter((ip) => {
       const bare = ip.split(':')[0];
-      return !bl[bare];
+      const entry = bl[bare];
+      if (!entry) return true;
+      return unchecked.has(blacklistGroupKey(entry));
     });
     const filtered = deduped.length - fresh.length;
     setScanStats({ total, filtered, willScan: fresh.length });
     if (!fresh.length) {
-      toast('该段的 IP 都已扫过（黑名单），可清空黑名单后重扫，或换一段', 'info');
+      toast('该段的 IP 都已扫过（黑名单勾选的组），可取消勾选对应组后重扫，或换一段', 'info');
       return;
     }
     const batches = chunk(fresh, 500);
@@ -547,14 +550,39 @@ export function Discover(props: DiscoverProps) {
 
   // ---- 黑名单下拉框：勾选分组后导出 / 清除 ----
   // 下拉框按机房动态列出各 IP 库（没有的地区不显示），单个库没有直接删的 ×；
-  // 勾上的库支持导出和清除。清除后这些 IP 就不在黑名单里了，下次扫描会重新扫
-  // （不再过滤）；全选勾上就是整个黑名单，导出/清除等同于导出全部/清空。
+  // 黑名单勾选（SHU 2026-12-05）：勾选的库才是过滤名单，扫时只过滤勾选组里的 IP；
+  // 取消勾选的组不进入过滤，下次扫可以重新扫（不用先清黑名单）。
+  // 勾上的库也支持导出和清除。清除后这些 IP 就不在黑名单里了。
+  // 未勾选的组存在 localStorage 里，刷新不丢；新组默认勾选（过滤）。
+  const BL_UNCHECKED_KEY = 'CFSCAN_V2_BLACKLIST_UNCHECKED';
   const [blOpen, setBlOpen] = useState(false);
-  const [blChecked, setBlChecked] = useState<Set<string>>(new Set());
+  const [blUnchecked, setBlUnchecked] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem(BL_UNCHECKED_KEY);
+      if (raw) return new Set(JSON.parse(raw) as string[]);
+    } catch { /* 忽略 */ }
+    return new Set();
+  });
+  const blUncheckedRef = useRef(blUnchecked);
+  blUncheckedRef.current = blUnchecked;
   const blGroups = groupBlacklistByColo(blacklist);
   const blCount = blacklistCount(blacklist);
+  // 勾选的组 = 所有组里没被取消勾选的；新组默认勾选
+  const blChecked = useMemo(
+    () => new Set(blGroups.map((g) => g.key).filter((k) => !blUnchecked.has(k))),
+    [blGroups, blUnchecked],
+  );
+  // 未勾选状态持久化；已删的组从未勾选里清掉
+  useEffect(() => {
+    try {
+      const keys = new Set(blGroups.map((g) => g.key));
+      const cleaned = [...blUnchecked].filter((k) => keys.has(k));
+      if (cleaned.length !== blUnchecked.size) setBlUnchecked(new Set(cleaned));
+      localStorage.setItem(BL_UNCHECKED_KEY, JSON.stringify(cleaned));
+    } catch { /* 忽略 */ }
+  }, [blGroups, blUnchecked]);
   const toggleBlCheck = (key: string) => {
-    setBlChecked((prev) => {
+    setBlUnchecked((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -562,8 +590,8 @@ export function Discover(props: DiscoverProps) {
     });
   };
   const toggleBlCheckAll = () => {
-    if (blChecked.size === blGroups.length && blGroups.length > 0) setBlChecked(new Set());
-    else setBlChecked(new Set(blGroups.map((g) => g.key)));
+    if (blChecked.size === blGroups.length && blGroups.length > 0) setBlUnchecked(new Set(blGroups.map((g) => g.key)));
+    else setBlUnchecked(new Set());
   };
   const handleExportCheckedBlacklist = () => {
     if (blChecked.size === 0) return;
@@ -582,7 +610,6 @@ export function Discover(props: DiscoverProps) {
     const total = blGroups.filter((g) => blChecked.has(g.key)).reduce((s, g) => s + g.ips.length, 0);
     if (window.confirm(`确定要清除勾选的 ${keys.length} 个库吗？共 ${total} 个 IP，清除后这些 IP 下次扫描时会重新扫。`)) {
       onBlacklistChange(removeBlacklistGroups(blacklist, keys));
-      setBlChecked(new Set());
       toast(`已清除勾选的 ${keys.length} 个库（${total} 个 IP）`, 'success');
     }
   };
@@ -910,7 +937,7 @@ export function Discover(props: DiscoverProps) {
           <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide flex items-center gap-1.5 mb-2">
             <ShieldCheck className="w-3.5 h-3.5" /> 已扫黑名单（{blCount} 个 IP）
           </h3>
-          <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口），下次扫描先过滤。点下面按机房管理：</p>
+          <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口）。默认全选、全过滤；取消勾选的组不进过滤，下次扫可以重新扫，重扫后按 IP 去重更新。点下面按机房管理：</p>
           <button
             type="button"
             onClick={() => setBlOpen((v) => !v)}
@@ -1040,6 +1067,20 @@ export function Discover(props: DiscoverProps) {
             </div>
           </div>
           <p className="px-4 pb-3 text-xs text-gray-400">全局设置：首轮探针用它当 SNI 握手，换节点、换域名时改这里。</p>
+          {/* 自定义探针（SHU 2026-12-05）：填一个 agent 地址就用它测，留空用本机 agent；扫美国填美国 VPS 的探针，扫日本填本地/日本的 */}
+          <div className="ios-row flex-wrap">
+            <div className="flex items-center gap-2 flex-1 min-w-[380px]">
+              <span className="text-sm shrink-0">自定义探针</span>
+              <input
+                type="text" value={settings.customProbeUrl}
+                onChange={(e) => onSettingsChange({ ...settings, customProbeUrl: e.target.value })}
+                placeholder="如 http://127.0.0.1:13336，留空用本地"
+                className="ios-input-sm flex-1 min-w-0"
+                title="填一个 agent 地址，扫描、定位、延迟、测速都走它；留空自动用本机 agent"
+              />
+            </div>
+          </div>
+          <p className="px-4 pb-3 text-xs text-gray-400">自定义探针：填了就用这个 agent 测（扫描、定位、延迟、测速都走它），比如扫美国填美国 VPS 的探针；留空自动用本机 agent。VPS 上的 agent 只监听本机，要先用 SSH 转发到你电脑上的端口再填。</p>
 
           {/* 机房与延迟上限（按地区，合在一起） */}
           <div className="px-4 pt-3 pb-1 flex items-center justify-between">

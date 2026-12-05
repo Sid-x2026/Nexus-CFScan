@@ -39,6 +39,9 @@ interface PoolTableProps {
   /** 延迟测试轮数：1–5 轮，默认 3 */
   latencyRounds: number;
   onLatencyRoundsChange: (n: number) => void;
+  /** 自定义探针（agent）地址：填了就用它测，留空用本机 agent（SHU 2026-12-05） */
+  customProbeUrl: string;
+  onCustomProbeUrlChange: (url: string) => void;
   onBatchSpeedTest: () => void;
   speedProgress: { done: number; total: number } | null;
   speedPaused: boolean;
@@ -132,6 +135,7 @@ export function PoolTable(props: PoolTableProps) {
     onSaveToLibrary, onFission,
     onSingleLatency, singleTesting, singleProgress, singlePaused, onSinglePauseToggle, onSingleStop,
     latencyRounds, onLatencyRoundsChange,
+    customProbeUrl, onCustomProbeUrlChange,
     onBatchSpeedTest, speedProgress, speedPaused, onSpeedPauseToggle, onSpeedStop,
     onReidentifyColo, reidentifying,
     reidentifyProgress, reidentifyPaused, onReidentifyPauseToggle, onReidentifyStop,
@@ -622,7 +626,7 @@ export function PoolTable(props: PoolTableProps) {
             type="button" className="ios-btn-gray"
             onClick={onSingleLatency}
             disabled={singleTesting || speedPending.size > 0 || scanRunning || !agentOnline}
-            title="按轮数连跑，每轮把勾选的 IP 从头测一遍；第 2 个样本起算抖动，丢包率按最近 3 次的成败算；速度测试进行中时不可用（两边不同时跑，防 CF 限流）"
+            title="按轮数连跑，每轮把勾选的 IP 从头测一遍；第 2 个样本起算抖动，丢包率按最近 5 次的成败算；速度测试进行中时不可用（两边不同时跑，防 CF 限流）"
           >
             <Timer className="w-4 h-4" /> {singleTesting ? '测试中…' : '延迟测试'}
           </button>
@@ -651,6 +655,16 @@ export function PoolTable(props: PoolTableProps) {
           >
             <Zap className="w-4 h-4" /> {speedPending.size > 0 ? '测试中…' : '速度测试'}
           </button>
+          <span className="flex items-center gap-1 text-sm text-gray-500" title="自定义探针：填一个 agent 地址，定位、延迟、测速都走它；留空用本机 agent。扫美国填美国 VPS 的探针">
+            探针
+            <input
+              type="text" value={customProbeUrl}
+              onChange={(e) => onCustomProbeUrlChange(e.target.value)}
+              placeholder="留空用本地"
+              className="ios-input-sm w-44"
+              title="自定义探针：填一个 agent 地址，定位、延迟、测速都走它；留空用本机 agent。VPS 上的 agent 只监听本机，要先用 SSH 转发到你电脑上的端口再填"
+            />
+          </span>
           <button
             type="button" className="ios-btn-gray"
             onClick={handleReidentifyUnknown}
