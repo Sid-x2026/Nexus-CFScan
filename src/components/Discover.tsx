@@ -23,7 +23,7 @@ import {
 } from '../utils/blacklist';
 import {
   addToCustomBlacklist, removeCustomBlacklistIp, parseCustomBlacklistText,
-  exportCustomBlacklistText, type CustomBlacklistMap,
+  exportCustomBlacklistText, type CustomBlacklistMap, type CustomBlacklistEntry,
 } from '../utils/customBlacklist';
 import {
   startAgentScan, fetchAgentProgress, stopAgentScan,
@@ -376,7 +376,7 @@ export function Discover(props: DiscoverProps) {
       toast(e instanceof Error ? e.message : '准备扫描目标失败', 'error');
       return;
     }
-    // 去重 + 黑名单过滤（只在开头过一次；SHU 2026-12-05：已扫黑名单只过滤勾选的组，未勾选的组不进过滤、可重新扫；自定义黑名单里的 IP 全部直接过滤）
+    // 去重 + 黑名单过滤（只在开头过一次；SHU 2026-12-05：自动黑名单只过滤勾选的组，未勾选的组不进过滤、可重新扫；手动黑名单里的 IP 全部直接过滤）
     const deduped = Array.from(new Set(candidates));
     const bl = blacklistRef.current;
     const unchecked = blUncheckedRef.current;
@@ -391,7 +391,7 @@ export function Discover(props: DiscoverProps) {
     const filtered = deduped.length - fresh.length;
     setScanStats({ total, filtered, willScan: fresh.length });
     if (!fresh.length) {
-      toast('该段的 IP 都在黑名单里（已扫勾选的组 / 自定义黑名单），可取消勾选对应组后重扫，或换一段', 'info');
+      toast('该段的 IP 都在黑名单里（自动黑名单勾选的组 / 手动黑名单），可取消勾选对应组后重扫，或换一段', 'info');
       return;
     }
     const batches = chunk(fresh, 500);
@@ -623,7 +623,7 @@ export function Discover(props: DiscoverProps) {
     }
   };
 
-  // ---- 自定义黑名单（SHU 2026-12-05：自己加的不要的 IP，扫描时直接过滤，不用勾选） ----
+  // ---- 手动黑名单（SHU 2026-12-05：自己加的不要的 IP，扫描时直接过滤，不用勾选） ----
   const [customText, setCustomText] = useState('');
   const customCount = Object.keys(customBlacklist).length;
   const customEntries = useMemo(
@@ -639,21 +639,46 @@ export function Discover(props: DiscoverProps) {
     const { map: next, added } = addToCustomBlacklist(customBlacklist, ips.map((ip) => ({ ip, source: 'manual' as const })));
     onCustomBlacklistChange(next);
     setCustomText('');
-    toast(`已加入自定义黑名单 ${added} 个${ips.length - added > 0 ? `（${ips.length - added} 个已在里面）` : ''}${invalid > 0 ? `，${invalid} 行格式不对已跳过` : ''}`, 'success');
+    toast(`已加入手动黑名单 ${added} 个${ips.length - added > 0 ? `（${ips.length - added} 个已在里面）` : ''}${invalid > 0 ? `，${invalid} 行格式不对已跳过` : ''}`, 'success');
   };
   const handleRemoveCustomIp = (ip: string) => {
     onCustomBlacklistChange(removeCustomBlacklistIp(customBlacklist, ip));
   };
   const handleExportCustomBlacklist = () => {
     if (customCount === 0) return;
-    downloadText(`cfscan-custom-blacklist-${new Date().toISOString().slice(0, 10)}.txt`, exportCustomBlacklistText(customBlacklist));
-    toast(`已导出自定义黑名单 ${customCount} 个 IP`, 'success');
+    downloadText(`cfscan-manual-blacklist-${new Date().toISOString().slice(0, 10)}.txt`, exportCustomBlacklistText(customBlacklist));
+    toast(`已导出手动黑名单 ${customCount} 个 IP`, 'success');
   };
   const handleClearCustomBlacklist = () => {
     if (customCount === 0) return;
-    if (!window.confirm(`确定清空自定义黑名单吗？里面的 ${customCount} 个 IP 都会删掉，之后扫描不再过滤它们。`)) return;
+    if (!window.confirm(`确定清空手动黑名单吗？里面的 ${customCount} 个 IP 都会删掉，之后扫描不再过滤它们。`)) return;
     onCustomBlacklistChange({});
-    toast('自定义黑名单已清空', 'success');
+    toast('手动黑名单已清空', 'success');
+  };
+
+  // ---- 手动黑名单按机房分组显示（跟自动黑名单一个样式：平时只显示一个按钮，点开才看） ----
+  const [customBlOpen, setCustomBlOpen] = useState(false);
+  const [expandedCustomGroup, setExpandedCustomGroup] = useState<string | null>(null);
+  const customGroups = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; items: [string, CustomBlacklistEntry][] }>();
+    for (const [ip, entry] of customEntries) {
+      const key = entry.colo || entry.country || '未定位';
+      const coloName = entry.colo ? getColoText(entry.colo) : '';
+      const label = entry.colo ? (coloName && coloName !== entry.colo ? `${entry.colo} ${coloName}` : entry.colo) : key;
+      const g = map.get(key) ?? { key, label, items: [] as [string, CustomBlacklistEntry][] };
+      g.items.push([ip, entry]);
+      map.set(key, g);
+    }
+    return [...map.values()].sort((a, b) => b.items.length - a.items.length);
+  }, [customEntries]);
+  const handleClearCustomGroup = (key: string) => {
+    const g = customGroups.find((x) => x.key === key);
+    if (!g) return;
+    if (!window.confirm(`确定清空「${g.label}」这组吗？共 ${g.items.length} 个 IP，清除后这些 IP 下次扫描时会重新扫。`)) return;
+    const next = { ...customBlacklist };
+    for (const [ip] of g.items) delete next[ip];
+    onCustomBlacklistChange(next);
+    toast(`已清空「${g.label}」（${g.items.length} 个 IP）`, 'success');
   };
 
   // 扫描进度百分比：优先用已扫 / 本次将扫，拿不到时退回批数
@@ -970,7 +995,7 @@ export function Discover(props: DiscoverProps) {
         {/* 黑名单 */}
         <div className="mt-4">
           <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide flex items-center gap-1.5 mb-2">
-            <ShieldCheck className="w-3.5 h-3.5" /> 已扫黑名单（{blCount} 个 IP）
+            <ShieldCheck className="w-3.5 h-3.5" /> 自动黑名单（{blCount} 个 IP）
           </h3>
           <p className="text-xs text-gray-400 mb-2">扫过的 IP 自动记入（按 IP，不按端口）。默认全选、全过滤；取消勾选的组不进过滤，下次扫可以重新扫，重扫后按 IP 去重更新。点下面按机房管理：</p>
           <div className="flex items-center gap-4">
@@ -1055,49 +1080,89 @@ export function Discover(props: DiscoverProps) {
           )}
         </div>
 
-        {/* 自定义黑名单（SHU 2026-12-05：自己加的不要的 IP，扫描时直接过滤） */}
+        {/* 手动黑名单（SHU 2026-12-05：自己加的不要的 IP，扫描时直接过滤） */}
         <div className="mt-4">
           <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide flex items-center gap-1.5 mb-2">
-            <Ban className="w-3.5 h-3.5" /> 自定义黑名单（{customCount} 个 IP）
+            <Ban className="w-3.5 h-3.5" /> 手动黑名单（{customCount} 个 IP）
           </h3>
-          <p className="text-xs text-gray-400 mb-2">自己加的不要的 IP，扫描时直接过滤，不用勾选。池子里勾选后点「加入黑名单」也能导进来，导完从池子删掉。</p>
-          <div className="flex items-start gap-2">
-            <div className="flex-1 min-w-0">
-              <textarea
-                rows={2} value={customText}
-                onChange={(e) => setCustomText(e.target.value)}
-                placeholder="粘贴 IP，一行一个，也支持 IP:端口，# 后面是注释"
-                className="ios-input resize-y"
-              />
+          <p className="text-xs text-gray-400 mb-2">自己加的不要的 IP，扫描时直接过滤，不用勾选。池子里勾选后点「加入手动黑名单」也能导进来，导完从池子删掉。</p>
+          {/* 左右分栏：左侧按机房管理，右侧手动添加（SHU 2026-12-05） */}
+          <div className="flex items-start gap-4 flex-wrap">
+            <div className="flex-1 min-w-[280px] order-2">
+              <div className="flex items-start gap-2">
+                <div className="flex-1 min-w-0">
+                  <textarea
+                    rows={2} value={customText}
+                    onChange={(e) => setCustomText(e.target.value)}
+                    placeholder="粘贴 IP，一行一个，也支持 IP:端口，# 后面是注释"
+                    className="ios-input resize-y"
+                  />
+                </div>
+                <button type="button" className="ios-btn-gray shrink-0" onClick={handleAddCustomManual}>
+                  添加
+                </button>
+              </div>
             </div>
-            <button type="button" className="ios-btn-gray shrink-0" onClick={handleAddCustomManual}>
-              添加
-            </button>
-          </div>
-          {customEntries.length > 0 && (
-            <div className="mt-2 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2">
-              <div className="max-h-56 overflow-y-auto">
-                {customEntries.map(([ip, entry]) => (
-                  <div key={ip} className="flex items-center gap-2 py-1.5 text-sm">
-                    <span className="font-mono text-ios-blue text-[13px]">{ip}</span>
-                    <span className="text-xs text-gray-400">{entry.colo ? `${entry.colo} ${getColoText(entry.colo)}` : '未定位'}</span>
-                    <span className="text-xs text-gray-400">{entry.source === 'pool' ? '池子导入' : '手动添加'}</span>
-                    <button type="button" className="ios-btn-text ml-auto !px-1.5" onClick={() => handleRemoveCustomIp(ip)} title="从自定义黑名单删除">
-                      <X className="w-3.5 h-3.5" />
+            {customCount > 0 ? (
+              <div className="flex-1 min-w-[280px] order-1">
+              <button
+                type="button"
+                onClick={() => setCustomBlOpen((v) => !v)}
+                className="flex shrink-0 items-center justify-between gap-2 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2 text-sm"
+              >
+                <span className="text-gray-700 dark:text-gray-200 whitespace-nowrap">按机房管理（{customGroups.length} 个库）</span>
+                {customBlOpen ? <ChevronUp className="w-4 h-4 text-gray-400 shrink-0" /> : <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />}
+              </button>
+              {customBlOpen && (
+                <div className="mt-2 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2">
+                  <div className="max-h-56 overflow-y-auto">
+                    {customGroups.map((g) => {
+                      const open = expandedCustomGroup === g.key;
+                      return (
+                        <div key={g.key}>
+                          <div className="flex items-center gap-2 py-1.5 text-sm">
+                            <button
+                              type="button"
+                              className="flex-1 text-left flex items-center gap-2 min-w-0"
+                              onClick={() => setExpandedCustomGroup(open ? null : g.key)}
+                            >
+                              <span className="font-medium shrink-0">{g.label}（{g.items.length}）</span>
+                              {open ? <ChevronUp className="w-4 h-4 text-gray-400 shrink-0" /> : <ChevronDown className="w-4 h-4 text-gray-400 shrink-0" />}
+                            </button>
+                            <button type="button" className="ios-btn-text text-ios-red shrink-0" onClick={() => handleClearCustomGroup(g.key)}>
+                              清空本组
+                            </button>
+                          </div>
+                          {open && g.items.map(([ip, entry]) => (
+                            <div key={ip} className="flex items-center gap-2 py-1.5 pl-4 text-sm">
+                              <span className="font-mono text-ios-blue text-[13px]">{ip}</span>
+                              <span className="text-xs text-gray-400">{entry.source === 'pool' ? '池子导入' : '手动添加'}</span>
+                              <button type="button" className="ios-btn-text ml-auto !px-1.5" onClick={() => handleRemoveCustomIp(ip)} title="从手动黑名单删除">
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="flex gap-2 pt-2 mt-1 border-t border-gray-100 dark:border-[#3A3A3C]">
+                    <button type="button" className="ios-btn-gray" onClick={handleExportCustomBlacklist}>
+                      <Download className="w-3.5 h-3.5" /> 导出
+                    </button>
+                    <button type="button" className="ios-btn-gray text-ios-red" onClick={handleClearCustomBlacklist}>
+                      <Trash2 className="w-3.5 h-3.5" /> 清空
                     </button>
                   </div>
-                ))}
+                </div>
+              )}
               </div>
-              <div className="flex gap-2 pt-2 mt-1 border-t border-gray-100 dark:border-[#3A3A3C]">
-                <button type="button" className="ios-btn-gray" onClick={handleExportCustomBlacklist}>
-                  <Download className="w-3.5 h-3.5" /> 导出
-                </button>
-                <button type="button" className="ios-btn-gray text-ios-red" onClick={handleClearCustomBlacklist}>
-                  <Trash2 className="w-3.5 h-3.5" /> 清空
-                </button>
+            ) : (
+              <div className="flex-1 min-w-[280px] order-1">
+                <p className="text-xs text-gray-400 py-2">暂无手动黑名单记录</p>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {/* 0 结果：扩大再扫 */}

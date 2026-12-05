@@ -197,7 +197,7 @@ export function groupBlacklistByColo(map: BlacklistMap): { key: string; label: s
 export function exportBlacklistText(map: BlacklistMap, onlyKey?: string): string {
   const groups = groupBlacklistByColo(map).filter((g) => !onlyKey || g.key === onlyKey);
   const lines: string[] = [];
-  lines.push('# Nexus-CFScan 已扫黑名单');
+  lines.push('# Nexus-CFScan 自动黑名单');
   lines.push(`# 导出时间：${new Date().toLocaleString('zh-CN')}`);
   lines.push(`# 共 ${groups.reduce((s, g) => s + g.ips.length, 0)} 个 IP`);
   lines.push('');

@@ -1,6 +1,6 @@
-// Nexus-CFScan v2 自定义黑名单（自己加的不要的 IP）
+// Nexus-CFScan v2 手动黑名单（自己加的不要的 IP）
 // 按 IP 记（不按端口），存在浏览器 localStorage，不走服务器。
-// 跟自动记的「已扫黑名单」分开存：扫描时里面的 IP 直接过滤，不用勾选。
+// 跟自动记的「自动黑名单」分开存：扫描时里面的 IP 直接过滤，不用勾选。
 
 import { getColoText } from './colo';
 
@@ -19,7 +19,7 @@ export interface CustomBlacklistEntry {
 
 export type CustomBlacklistMap = Record<string, CustomBlacklistEntry>;
 
-/** 读自定义黑名单：返回 IP → 条目 */
+/** 读手动黑名单：返回 IP → 条目 */
 export function loadCustomBlacklist(): CustomBlacklistMap {
   const raw = localStorage.getItem(CUSTOM_BLACKLIST_KEY);
   if (!raw) return {};
@@ -88,7 +88,7 @@ export function parseCustomBlacklistText(text: string): { ips: string[]; invalid
   return { ips: Array.from(new Set(ips)), invalid };
 }
 
-/** 导出 .txt：按机房分组，每行 `IP # 地区`，跟已扫黑名单导出格式一致 */
+/** 导出 .txt：按机房分组，每行 `IP # 地区`，跟自动黑名单导出格式一致 */
 export function exportCustomBlacklistText(map: CustomBlacklistMap): string {
   const groups = new Map<string, string[]>();
   for (const [ip, entry] of Object.entries(map)) {
@@ -101,7 +101,7 @@ export function exportCustomBlacklistText(map: CustomBlacklistMap): string {
     groups.set(label, list);
   }
   const lines: string[] = [];
-  lines.push('# Nexus-CFScan 自定义黑名单');
+  lines.push('# Nexus-CFScan 手动黑名单');
   lines.push(`# 导出时间：${new Date().toLocaleString('zh-CN')}`);
   lines.push(`# 共 ${Object.keys(map).length} 个 IP`);
   lines.push('');

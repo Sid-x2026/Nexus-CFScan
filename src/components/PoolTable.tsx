@@ -25,7 +25,7 @@ interface PoolTableProps {
   onToggleCheck: (item: PoolItem) => void;
   onToggleCheckAll: (items: PoolItem[], checked: boolean) => void;
   onDeleteItems: (items: PoolItem[]) => void;
-  /** 加入自定义黑名单：勾选的 IP 进自定义黑名单（扫描直接过滤），同时从池子删掉（SHU 2026-12-05） */
+  /** 加入手动黑名单：勾选的 IP 进手动黑名单（扫描直接过滤），同时从池子删掉（SHU 2026-12-05） */
   onAddToCustomBlacklist: (items: PoolItem[]) => void;
   /** 清除实测数据：勾选 IP 的延迟/抖动/丢包/速度/评级清掉，回到未测状态 */
   onClearMeasuredData: (items: PoolItem[]) => void;
@@ -350,10 +350,10 @@ export function PoolTable(props: PoolTableProps) {
     onDeleteItems(checkedInView);
   };
 
-  // 加入自定义黑名单：勾选的 IP 进自定义黑名单（之后扫描直接过滤），同时从池子删掉
+  // 加入手动黑名单：勾选的 IP 进手动黑名单（之后扫描直接过滤），同时从池子删掉
   const handleAddToCustomBlacklist = () => {
-    if (!checkedInView.length) { toast('请先勾选要加入黑名单的 IP', 'info'); return; }
-    if (!window.confirm(`确定把这 ${checkedInView.length} 个 IP 加入自定义黑名单并从「${libraryName}」删除吗？之后扫描会直接过滤掉它们。`)) return;
+    if (!checkedInView.length) { toast('请先勾选要加入手动黑名单的 IP', 'info'); return; }
+    if (!window.confirm(`确定把这 ${checkedInView.length} 个 IP 加入手动黑名单并从「${libraryName}」删除吗？之后扫描会直接过滤掉它们。`)) return;
     onAddToCustomBlacklist(checkedInView);
   };
 
@@ -633,9 +633,9 @@ export function PoolTable(props: PoolTableProps) {
             type="button" className="ios-btn-gray"
             onClick={handleAddToCustomBlacklist}
             disabled={checked.size === 0}
-            title="把勾选的 IP 加入自定义黑名单，之后扫描直接过滤；同时从池子删掉"
+            title="把勾选的 IP 加入手动黑名单，之后扫描直接过滤；同时从池子删掉"
           >
-            <Ban className="w-4 h-4" /> 加入黑名单
+            <Ban className="w-4 h-4" /> 加入手动黑名单
           </button>
         </div>
         <div className="flex gap-2 ml-auto flex-wrap items-center">

@@ -224,7 +224,7 @@ export default function App() {
     saveCustomBlacklist(m);
   };
 
-  // ---- 池子勾选的 IP 加入自定义黑名单，并从池子删掉（SHU 2026-12-05：测速不合格、不想要的 IP） ----
+  // ---- 池子勾选的 IP 加入手动黑名单，并从池子删掉（SHU 2026-12-05：测速不合格、不想要的 IP） ----
   const handleAddPoolToCustomBlacklist = async (items: PoolItem[]) => {
     if (items.length === 0) return;
     const { map: next, added } = addToCustomBlacklist(customBlacklist, items.map((it) => ({
@@ -232,7 +232,7 @@ export default function App() {
     })));
     handleCustomBlacklistChange(next);
     await handleDeleteItems(items, true);
-    showToast(`已加入自定义黑名单（新增 ${added} 个），并从池子删除 ${items.length} 个`, 'success');
+    showToast(`已加入手动黑名单（新增 ${added} 个），并从池子删除 ${items.length} 个`, 'success');
   };
 
   // ---- 主库保存（防抖，省 KV 写入次数） ----

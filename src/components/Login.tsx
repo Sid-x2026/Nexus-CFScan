@@ -76,7 +76,7 @@ export function Login({ onLogin }: LoginProps) {
             { icon: <Layers className="w-5 h-5 text-ios-blue" />, title: '优选池', desc: '扫到的好 IP 自动入池' },
             { icon: <Star className="w-5 h-5 text-ios-orange" />, title: '综合评级', desc: '延迟 × 带宽 × 抖动打分' },
             { icon: <Zap className="w-5 h-5 text-ios-yellow" />, title: '自动测试', desc: '探针、延迟、速度顺序跑' },
-            { icon: <ShieldCheck className="w-5 h-5 text-ios-green" />, title: '已扫黑名单', desc: '扫过的 IP 不再重复扫' },
+            { icon: <ShieldCheck className="w-5 h-5 text-ios-green" />, title: '自动黑名单', desc: '扫过的 IP 不再重复扫' },
           ].map((f) => (
             <div key={f.title} className="ios-card p-4 flex flex-col gap-2">
               {f.icon}
