@@ -17,6 +17,10 @@ import { loadSettings, saveSettings, SPEED_URL, type V2Settings } from './utils/
 import {
   loadBlacklist, saveBlacklist, type BlacklistMap,
 } from './utils/blacklist';
+import {
+  loadCustomBlacklist, saveCustomBlacklist, addToCustomBlacklist,
+  type CustomBlacklistMap,
+} from './utils/customBlacklist';
 import { probeLocalAgent, probeAgentUrl, speedSingle, latencySingle, probeSingle, AGENT_BUSY_ERROR } from './utils/localAgent';
 import type { ScanResult } from './utils/scanner';
 
@@ -36,6 +40,7 @@ export default function App() {
   // 设置 / 黑名单
   const [settings, setSettings] = useState<V2Settings>(() => loadSettings());
   const [blacklist, setBlacklist] = useState<BlacklistMap>(() => loadBlacklist());
+  const [customBlacklist, setCustomBlacklist] = useState<CustomBlacklistMap>(() => loadCustomBlacklist());
 
   // 本地代理
   const [agentBaseUrl, setAgentBaseUrl] = useState<string | null>(null);
@@ -213,6 +218,21 @@ export default function App() {
   const handleBlacklistChange = (m: BlacklistMap) => {
     setBlacklist(m);
     saveBlacklist(m);
+  };
+  const handleCustomBlacklistChange = (m: CustomBlacklistMap) => {
+    setCustomBlacklist(m);
+    saveCustomBlacklist(m);
+  };
+
+  // ---- 池子勾选的 IP 加入自定义黑名单，并从池子删掉（SHU 2026-12-05：测速不合格、不想要的 IP） ----
+  const handleAddPoolToCustomBlacklist = async (items: PoolItem[]) => {
+    if (items.length === 0) return;
+    const { map: next, added } = addToCustomBlacklist(customBlacklist, items.map((it) => ({
+      ip: it.ip, colo: it.colo, country: it.country, source: 'pool' as const,
+    })));
+    handleCustomBlacklistChange(next);
+    await handleDeleteItems(items, true);
+    showToast(`已加入自定义黑名单（新增 ${added} 个），并从池子删除 ${items.length} 个`, 'success');
   };
 
   // ---- 主库保存（防抖，省 KV 写入次数） ----
@@ -788,7 +808,7 @@ const stopSingle = () => {
   };
 
   // ---- 删除 ----
-  const handleDeleteItems = async (items: PoolItem[]) => {
+  const handleDeleteItems = async (items: PoolItem[], silent = false) => {
     const keys = new Set(items.map((it) => poolKey(it.ip, it.port)));
     if (currentLibrary === MAIN_POOL_NAME) {
       const next = mainPool.filter((it) => !keys.has(poolKey(it.ip, it.port)));
@@ -804,7 +824,7 @@ const stopSingle = () => {
       for (const k of keys) next.delete(k);
       return next;
     });
-    showToast(`已删除 ${items.length} 个 IP`, 'success');
+    if (!silent) showToast(`已删除 ${items.length} 个 IP`, 'success');
   };
 
   // ---- 清除实测数据：勾选 IP 的延迟/抖动/丢包/速度/评级清掉，回到未测状态（IP 本身和机房保留，可再延迟测试/速度测试） ----
@@ -928,6 +948,8 @@ const stopSingle = () => {
           toast={showToast}
           blacklist={blacklist}
           onBlacklistChange={handleBlacklistChange}
+          customBlacklist={customBlacklist}
+          onCustomBlacklistChange={handleCustomBlacklistChange}
         />
 
         {poolLoading ? (
@@ -948,6 +970,7 @@ const stopSingle = () => {
             onToggleCheck={handleToggleCheck}
             onToggleCheckAll={handleToggleCheckAll}
             onDeleteItems={handleDeleteItems}
+            onAddToCustomBlacklist={handleAddPoolToCustomBlacklist}
             onClearMeasuredData={handleClearMeasuredData}
             onSaveToLibrary={handleSaveToLibrary}
             onFission={() => setFissionOpen(true)}

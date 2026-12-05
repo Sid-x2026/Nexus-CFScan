@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Trash2, Split, Plus, ChevronDown, ChevronUp, Pencil, X, Zap, Copy, MapPin,
-  Pause, Play, Square, Eraser, Timer,
+  Pause, Play, Square, Eraser, Timer, Ban,
 } from 'lucide-react';
 import {
   MAIN_POOL_NAME, groupPoolByCountry, filterPool,
@@ -25,6 +25,8 @@ interface PoolTableProps {
   onToggleCheck: (item: PoolItem) => void;
   onToggleCheckAll: (items: PoolItem[], checked: boolean) => void;
   onDeleteItems: (items: PoolItem[]) => void;
+  /** 加入自定义黑名单：勾选的 IP 进自定义黑名单（扫描直接过滤），同时从池子删掉（SHU 2026-12-05） */
+  onAddToCustomBlacklist: (items: PoolItem[]) => void;
   /** 清除实测数据：勾选 IP 的延迟/抖动/丢包/速度/评级清掉，回到未测状态 */
   onClearMeasuredData: (items: PoolItem[]) => void;
   onSaveToLibrary: (items: PoolItem[], libName: string) => void;
@@ -131,7 +133,7 @@ export function PoolTable(props: PoolTableProps) {
   const {
     items, libraryName, libraryNames, onLibraryChange,
     onCreateLibrary, onRenameLibrary, onDeleteLibrary,
-    checked, onToggleCheck, onToggleCheckAll, onDeleteItems, onClearMeasuredData,
+    checked, onToggleCheck, onToggleCheckAll, onDeleteItems, onAddToCustomBlacklist, onClearMeasuredData,
     onSaveToLibrary, onFission,
     onSingleLatency, singleTesting, singleProgress, singlePaused, onSinglePauseToggle, onSingleStop,
     latencyRounds, onLatencyRoundsChange,
@@ -346,6 +348,13 @@ export function PoolTable(props: PoolTableProps) {
     if (!checkedInView.length) { toast('请先勾选本库要删除的 IP', 'info'); return; }
     if (!window.confirm(`确定从「${libraryName}」删除这 ${checkedInView.length} 个 IP 吗？`)) return;
     onDeleteItems(checkedInView);
+  };
+
+  // 加入自定义黑名单：勾选的 IP 进自定义黑名单（之后扫描直接过滤），同时从池子删掉
+  const handleAddToCustomBlacklist = () => {
+    if (!checkedInView.length) { toast('请先勾选要加入黑名单的 IP', 'info'); return; }
+    if (!window.confirm(`确定把这 ${checkedInView.length} 个 IP 加入自定义黑名单并从「${libraryName}」删除吗？之后扫描会直接过滤掉它们。`)) return;
+    onAddToCustomBlacklist(checkedInView);
   };
 
   // 清除实测数据：只清勾选 IP 的延迟/抖动/丢包率/速度/评级，IP 本身和机房保留，回到未测状态（可再延迟测试/速度测试）
@@ -619,6 +628,14 @@ export function PoolTable(props: PoolTableProps) {
             title="复制当前筛选后已勾选的 IP，每行一个 IP:port"
           >
             <Copy className="w-4 h-4" /> 复制
+          </button>
+          <button
+            type="button" className="ios-btn-gray"
+            onClick={handleAddToCustomBlacklist}
+            disabled={checked.size === 0}
+            title="把勾选的 IP 加入自定义黑名单，之后扫描直接过滤；同时从池子删掉"
+          >
+            <Ban className="w-4 h-4" /> 加入黑名单
           </button>
         </div>
         <div className="flex gap-2 ml-auto flex-wrap items-center">

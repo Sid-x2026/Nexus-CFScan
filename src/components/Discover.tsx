@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Radar, ChevronDown, ChevronUp, RefreshCw, Square, Globe, Upload,
   Save, Download, Trash2, ShieldCheck, Loader2, Search, Pause, Play,
-  X, AlertTriangle,
+  X, AlertTriangle, Ban,
 } from 'lucide-react';
 import {
   CF_CIDR_LIST, CM_CIDR_URL, COLO_ORDER, CF_PORTS,
@@ -21,6 +21,10 @@ import {
   blacklistGroupKey,
   type BlacklistMap,
 } from '../utils/blacklist';
+import {
+  addToCustomBlacklist, removeCustomBlacklistIp, parseCustomBlacklistText,
+  exportCustomBlacklistText, type CustomBlacklistMap,
+} from '../utils/customBlacklist';
 import {
   startAgentScan, fetchAgentProgress, stopAgentScan,
   type AgentResult,
@@ -43,6 +47,8 @@ interface DiscoverProps {
   toast: ToastFn;
   blacklist: BlacklistMap;
   onBlacklistChange: (m: BlacklistMap) => void;
+  customBlacklist: CustomBlacklistMap;
+  onCustomBlacklistChange: (m: CustomBlacklistMap) => void;
 }
 
 const THIRD_DIRECT_KEY = 'THIRD_PARTY_DIRECT_ENTRIES';
@@ -98,6 +104,7 @@ export function Discover(props: DiscoverProps) {
   const {
     agentBaseUrl, agentOnline, settings, onSettingsChange,
     onQualified, onScanStateChange, toast, blacklist, onBlacklistChange,
+    customBlacklist, onCustomBlacklistChange,
   } = props;
 
   const [source, setSource] = useState<SourceKind>('cf');
@@ -142,6 +149,8 @@ export function Discover(props: DiscoverProps) {
   const pausedRef = useRef(false);
   const blacklistRef = useRef(blacklist);
   blacklistRef.current = blacklist;
+  const customBlacklistRef = useRef(customBlacklist);
+  customBlacklistRef.current = customBlacklist;
 
   // ---- 段库加载 ----
   useEffect(() => {
@@ -367,12 +376,14 @@ export function Discover(props: DiscoverProps) {
       toast(e instanceof Error ? e.message : '准备扫描目标失败', 'error');
       return;
     }
-    // 去重 + 黑名单过滤（只在开头过一次；SHU 2026-12-05：只过滤勾选的组，未勾选的组不进过滤、可重新扫）
+    // 去重 + 黑名单过滤（只在开头过一次；SHU 2026-12-05：已扫黑名单只过滤勾选的组，未勾选的组不进过滤、可重新扫；自定义黑名单里的 IP 全部直接过滤）
     const deduped = Array.from(new Set(candidates));
     const bl = blacklistRef.current;
     const unchecked = blUncheckedRef.current;
+    const customBl = customBlacklistRef.current;
     const fresh = deduped.filter((ip) => {
       const bare = ip.split(':')[0];
+      if (customBl[bare]) return false;
       const entry = bl[bare];
       if (!entry) return true;
       return unchecked.has(blacklistGroupKey(entry));
@@ -380,7 +391,7 @@ export function Discover(props: DiscoverProps) {
     const filtered = deduped.length - fresh.length;
     setScanStats({ total, filtered, willScan: fresh.length });
     if (!fresh.length) {
-      toast('该段的 IP 都已扫过（黑名单勾选的组），可取消勾选对应组后重扫，或换一段', 'info');
+      toast('该段的 IP 都在黑名单里（已扫勾选的组 / 自定义黑名单），可取消勾选对应组后重扫，或换一段', 'info');
       return;
     }
     const batches = chunk(fresh, 500);
@@ -610,6 +621,39 @@ export function Discover(props: DiscoverProps) {
       onBlacklistChange(removeBlacklistGroups(blacklist, keys));
       toast(`已清除勾选的 ${keys.length} 个库（${total} 个 IP）`, 'success');
     }
+  };
+
+  // ---- 自定义黑名单（SHU 2026-12-05：自己加的不要的 IP，扫描时直接过滤，不用勾选） ----
+  const [customText, setCustomText] = useState('');
+  const customCount = Object.keys(customBlacklist).length;
+  const customEntries = useMemo(
+    () => Object.entries(customBlacklist).sort((a, b) => (b[1].addedAt || '').localeCompare(a[1].addedAt || '')),
+    [customBlacklist],
+  );
+  const handleAddCustomManual = () => {
+    const { ips, invalid } = parseCustomBlacklistText(customText);
+    if (ips.length === 0) {
+      toast(invalid > 0 ? `没有有效的 IP（${invalid} 行格式不对）` : '请先粘贴 IP', 'info');
+      return;
+    }
+    const { map: next, added } = addToCustomBlacklist(customBlacklist, ips.map((ip) => ({ ip, source: 'manual' as const })));
+    onCustomBlacklistChange(next);
+    setCustomText('');
+    toast(`已加入自定义黑名单 ${added} 个${ips.length - added > 0 ? `（${ips.length - added} 个已在里面）` : ''}${invalid > 0 ? `，${invalid} 行格式不对已跳过` : ''}`, 'success');
+  };
+  const handleRemoveCustomIp = (ip: string) => {
+    onCustomBlacklistChange(removeCustomBlacklistIp(customBlacklist, ip));
+  };
+  const handleExportCustomBlacklist = () => {
+    if (customCount === 0) return;
+    downloadText(`cfscan-custom-blacklist-${new Date().toISOString().slice(0, 10)}.txt`, exportCustomBlacklistText(customBlacklist));
+    toast(`已导出自定义黑名单 ${customCount} 个 IP`, 'success');
+  };
+  const handleClearCustomBlacklist = () => {
+    if (customCount === 0) return;
+    if (!window.confirm(`确定清空自定义黑名单吗？里面的 ${customCount} 个 IP 都会删掉，之后扫描不再过滤它们。`)) return;
+    onCustomBlacklistChange({});
+    toast('自定义黑名单已清空', 'success');
   };
 
   // 扫描进度百分比：优先用已扫 / 本次将扫，拿不到时退回批数
@@ -1007,6 +1051,51 @@ export function Discover(props: DiscoverProps) {
                   </div>
                 </>
               )}
+            </div>
+          )}
+        </div>
+
+        {/* 自定义黑名单（SHU 2026-12-05：自己加的不要的 IP，扫描时直接过滤） */}
+        <div className="mt-4">
+          <h3 className="text-xs font-semibold text-gray-500 dark:text-gray-400 tracking-wide flex items-center gap-1.5 mb-2">
+            <Ban className="w-3.5 h-3.5" /> 自定义黑名单（{customCount} 个 IP）
+          </h3>
+          <p className="text-xs text-gray-400 mb-2">自己加的不要的 IP，扫描时直接过滤，不用勾选。池子里勾选后点「加入黑名单」也能导进来，导完从池子删掉。</p>
+          <div className="flex items-start gap-2">
+            <div className="flex-1 min-w-0">
+              <textarea
+                rows={2} value={customText}
+                onChange={(e) => setCustomText(e.target.value)}
+                placeholder="粘贴 IP，一行一个，也支持 IP:端口，# 后面是注释"
+                className="ios-input resize-y"
+              />
+            </div>
+            <button type="button" className="ios-btn-gray shrink-0" onClick={handleAddCustomManual}>
+              添加
+            </button>
+          </div>
+          {customEntries.length > 0 && (
+            <div className="mt-2 rounded-ios-sm border border-gray-200 dark:border-[#3A3A3C] bg-white dark:bg-[#2C2C2E] px-3 py-2">
+              <div className="max-h-56 overflow-y-auto">
+                {customEntries.map(([ip, entry]) => (
+                  <div key={ip} className="flex items-center gap-2 py-1.5 text-sm">
+                    <span className="font-mono text-ios-blue text-[13px]">{ip}</span>
+                    <span className="text-xs text-gray-400">{entry.colo ? `${entry.colo} ${getColoText(entry.colo)}` : '未定位'}</span>
+                    <span className="text-xs text-gray-400">{entry.source === 'pool' ? '池子导入' : '手动添加'}</span>
+                    <button type="button" className="ios-btn-text ml-auto !px-1.5" onClick={() => handleRemoveCustomIp(ip)} title="从自定义黑名单删除">
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex gap-2 pt-2 mt-1 border-t border-gray-100 dark:border-[#3A3A3C]">
+                <button type="button" className="ios-btn-gray" onClick={handleExportCustomBlacklist}>
+                  <Download className="w-3.5 h-3.5" /> 导出
+                </button>
+                <button type="button" className="ios-btn-gray text-ios-red" onClick={handleClearCustomBlacklist}>
+                  <Trash2 className="w-3.5 h-3.5" /> 清空
+                </button>
+              </div>
             </div>
           )}
         </div>
